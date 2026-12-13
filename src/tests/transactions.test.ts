@@ -169,9 +169,13 @@ const configurePrismaMocks = () => {
                 !where.OR.some(
                     (condition: any) =>
                         (condition.merchant?.contains &&
-                            transaction.merchant?.includes(condition.merchant.contains)) ||
+                            transaction.merchant
+                                ?.toLocaleLowerCase()
+                                .includes(condition.merchant.contains.toLocaleLowerCase())) ||
                         (condition.note?.contains &&
-                            transaction.note?.includes(condition.note.contains)),
+                            transaction.note
+                                ?.toLocaleLowerCase()
+                                .includes(condition.note.contains.toLocaleLowerCase())),
                 )
             ) {
                 return false
@@ -1380,6 +1384,67 @@ describe('Transactions API', () => {
         expect(((await history.json()) as MetaBody<any[]>).meta.total).toBe(
             searchData.totals.transactionCount,
         )
+    })
+
+    it('matches transaction merchant and note searches without regard to case', async () => {
+        transactions.push(
+            {
+                id: 'case-insensitive-merchant',
+                userProfileId: 'profile-auth-user-1',
+                type: 'EXPENSE',
+                amount: 25,
+                date: new Date('2026-12-10T00:00:00.000Z'),
+                accountId: 'case-insensitive-account',
+                merchant: 'Groceries',
+                note: null,
+                categoryId: null,
+                createdAt: new Date(),
+                updatedAt: new Date(),
+            },
+            {
+                id: 'case-insensitive-note',
+                userProfileId: 'profile-auth-user-1',
+                type: 'INCOME',
+                amount: 100,
+                date: new Date('2026-12-10T00:00:00.000Z'),
+                accountId: 'case-insensitive-account',
+                merchant: null,
+                note: 'Monthly Salary',
+                categoryId: null,
+                createdAt: new Date(),
+                updatedAt: new Date(),
+            },
+        )
+
+        for (const search of ['groceries', 'GROCERIES', 'gRoCeRiEs']) {
+            const [history, overview] = await Promise.all([
+                app.request(`/api/v1/transactions?search=${search}`, {
+                    headers: authHeader(TOKEN_USER_1),
+                }),
+                app.request(`/api/v1/transactions/overview?month=2026-12&search=${search}`, {
+                    headers: authHeader(TOKEN_USER_1),
+                }),
+            ])
+            expect(((await history.json()) as MetaBody<any[]>).meta.total).toBe(1)
+            expect(((await overview.json()) as SuccessBody<any>).data.totals.transactionCount).toBe(
+                1,
+            )
+        }
+
+        const noteHistory = await app.request('/api/v1/transactions?search=salary', {
+            headers: authHeader(TOKEN_USER_1),
+        })
+        expect(((await noteHistory.json()) as MetaBody<any[]>).meta.total).toBe(1)
+
+        const partialMerchant = await app.request('/api/v1/transactions?search=groc', {
+            headers: authHeader(TOKEN_USER_1),
+        })
+        expect(((await partialMerchant.json()) as MetaBody<any[]>).meta.total).toBe(1)
+
+        const nonMatch = await app.request('/api/v1/transactions?search=grocery', {
+            headers: authHeader(TOKEN_USER_1),
+        })
+        expect(((await nonMatch.json()) as MetaBody<any[]>).meta.total).toBe(0)
     })
 
     it('returns a zero-filled leap-month series when there are no matching transactions', async () => {

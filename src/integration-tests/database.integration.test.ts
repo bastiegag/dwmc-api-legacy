@@ -1401,6 +1401,126 @@ describe('PostgreSQL persistence and domain integration', () => {
         )
     })
 
+    it('searches merchants and notes case-insensitively across history and overview', async () => {
+        const profile = await getOrCreateUserProfile(userOne)
+        const account = await createAccount(userOne, {
+            name: 'Search account',
+            color: 'primary',
+            icon: 'wallet',
+        })
+        const category = await createCategory(userOne, {
+            name: 'Search category',
+            icon: 'food',
+            sectionId: (
+                await prisma.section.findFirstOrThrow({
+                    where: { userProfileId: profile.id, systemKey: 'OTHER' },
+                })
+            ).id,
+        })
+        await createTransaction(userOne, {
+            type: 'EXPENSE',
+            amount: 25,
+            date: '2026-12-10',
+            accountId: account.id,
+            categoryId: category.id,
+            merchant: 'Groceries',
+            note: null,
+        })
+        await createTransaction(userOne, {
+            type: 'INCOME',
+            amount: 100,
+            date: '2026-12-10',
+            accountId: account.id,
+            merchant: null,
+            note: 'Monthly Salary',
+        })
+        await createTransaction(userOne, {
+            type: 'EXPENSE',
+            amount: 50,
+            date: '2026-11-30',
+            accountId: account.id,
+            categoryId: category.id,
+            merchant: 'Groceries',
+            note: null,
+        })
+        const foreignAccount = await createAccount(userTwo, {
+            name: 'Foreign search account',
+            color: 'secondary',
+            icon: 'wallet',
+        })
+        await createTransaction(userTwo, {
+            type: 'EXPENSE',
+            amount: 75,
+            date: '2026-12-10',
+            accountId: foreignAccount.id,
+            merchant: 'Groceries',
+            note: null,
+        })
+
+        for (const search of ['groceries', 'GROCERIES', 'gRoCeRiEs']) {
+            const [history, overview] = await Promise.all([
+                listTransactions(userOne, {
+                    month: '2026-12',
+                    search,
+                    page: 1,
+                    pageSize: 100,
+                }),
+                getTransactionOverview(userOne, { month: '2026-12', search }),
+            ])
+            expect(history.meta.total).toBe(1)
+            expect(overview.totals).toMatchObject({
+                expenseTotal: 25,
+                transactionCount: 1,
+            })
+            expect(overview.counts).toEqual({ income: 0, expense: 1, transfer: 0 })
+            expect(overview.expenseBreakdown[0]).toMatchObject({
+                total: 25,
+                transactionCount: 1,
+            })
+        }
+
+        const noteHistory = await listTransactions(userOne, {
+            search: 'salary',
+            page: 1,
+            pageSize: 100,
+        })
+        const noteOverview = await getTransactionOverview(userOne, {
+            month: '2026-12',
+            search: 'SALARY',
+        })
+        expect(noteHistory.meta.total).toBe(1)
+        expect(noteOverview.totals).toMatchObject({
+            incomeTotal: 100,
+            transactionCount: 1,
+        })
+
+        const combinedHistory = await listTransactions(userOne, {
+            month: '2026-12',
+            type: 'EXPENSE',
+            accountId: account.id,
+            categoryId: category.id,
+            search: 'groc',
+            page: 1,
+            pageSize: 100,
+        })
+        const combinedOverview = await getTransactionOverview(userOne, {
+            month: '2026-12',
+            type: 'EXPENSE',
+            accountId: account.id,
+            categoryId: category.id,
+            search: 'groc',
+        })
+        expect(combinedHistory.meta.total).toBe(1)
+        expect(combinedOverview.totals.transactionCount).toBe(combinedHistory.meta.total)
+
+        const nonMatch = await listTransactions(userOne, {
+            search: 'grocery',
+            page: 1,
+            pageSize: 100,
+        })
+        expect(nonMatch.meta.total).toBe(0)
+    })
+
     it('reflects transaction creation, edits, and deletion without crossing user boundaries', async () => {
         const account = await createAccount(userOne, {
             name: 'Lifecycle account',

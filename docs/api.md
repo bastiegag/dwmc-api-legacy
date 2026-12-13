@@ -71,7 +71,7 @@ Sections and categories use `cursor` and `limit` query parameters. The shared pa
 Budget sections require `month=YYYY-MM` and use the same `cursor` and `limit`
 pagination contract.
 
-Transactions use `page` and `pageSize`, plus optional type, account/category relation IDs, date/month, and search filters. A `month=YYYY-MM` filter is converted to the UTC month range. `startDate` and `endDate` are also supported by the transaction schema.
+Transactions use `page` and `pageSize`, plus optional type, account/category relation IDs, date/month, and search filters. Search is trimmed, case-insensitive, and supports partial-string matching against both `merchant` and `note`. A `month=YYYY-MM` filter is converted to the UTC month range. `startDate` and `endDate` are also supported by the transaction schema.
 
 ### Monthly transaction overview
 
@@ -79,16 +79,16 @@ Transactions use `page` and `pageSize`, plus optional type, account/category rel
 monthly aggregate in the ordinary `{ "data": ... }` envelope. Its strict query
 accepts only:
 
-| Parameter    | Required | Meaning                                                                                                                                     |
-| ------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `month`      | Yes      | Calendar month in `YYYY-MM`.                                                                                                                |
-| `type`       | No       | `INCOME`, `EXPENSE`, or `TRANSFER`.                                                                                                         |
-| `accountId`  | No       | Match `Transaction.accountId`, as in Transaction History. It does not match transfer source or destination accounts.                        |
-| `categoryId` | No       | Match the transaction category.                                                                                                             |
-| `search`     | No       | Trimmed search string (maximum 120 characters), matched against merchant or note using the same `contains` behavior as Transaction History. |
+| Parameter    | Required | Meaning                                                                                                                            |
+| ------------ | -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `month`      | Yes      | Calendar month in `YYYY-MM`.                                                                                                       |
+| `type`       | No       | `INCOME`, `EXPENSE`, or `TRANSFER`.                                                                                                |
+| `accountId`  | No       | Match `Transaction.accountId`, as in Transaction History. It does not match transfer source or destination accounts.               |
+| `categoryId` | No       | Match the transaction category.                                                                                                    |
+| `search`     | No       | Trimmed search string (maximum 120 characters), matched case-insensitively against merchant or note using partial-string matching. |
 
 Pagination and all other query parameters are rejected. The same combined
-filters and UTC month boundaries are used as Transaction History; ownership
+filters, case-insensitive merchant/note search semantics, and UTC month boundaries are used as Transaction History; ownership
 of supplied account and category IDs is validated. The aggregate covers all
 matching transactions, regardless of Transaction History pagination.
 

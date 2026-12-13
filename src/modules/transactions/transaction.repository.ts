@@ -49,8 +49,8 @@ const buildWhere = (userProfileId: string, options: FindManyOptions) => {
     }
     if (options.search) {
         where.OR = [
-            { merchant: { contains: options.search } },
-            { note: { contains: options.search } },
+            { merchant: { contains: options.search, mode: 'insensitive' } },
+            { note: { contains: options.search, mode: 'insensitive' } },
         ]
     }
 
