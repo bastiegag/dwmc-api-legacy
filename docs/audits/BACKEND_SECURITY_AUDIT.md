@@ -263,3 +263,99 @@ HTTP-boundary tests use the existing mocked persistence layer, while the
 real-PostgreSQL regression exercises services rather than the complete HTTP
 and Supabase authentication stack. This does not independently verify hosted
 authentication, deployment configuration, or every mutation permutation.
+
+## Effect advisory and production packaging follow-up (2026-12-16)
+
+### Current advisory and upstream fix status
+
+The advisory remains current: [GHSA-7589-6fvf-x4pw](https://github.com/advisories/GHSA-7589-6fvf-x4pw) /
+[CVE-2026-121707](https://nvd.nist.gov/vuln/detail/CVE-2026-121707) is rated
+High by GitHub and npm. It affects Effect `<=3.22.0`; `3.22.1` is patched.
+The affected `Schema.TemplateLiteral` path can cause event-loop blocking
+through expensive regular-expression matching on selected non-matching
+strings. The issue is an availability risk; no confidentiality or integrity
+impact is identified by the advisory.
+
+The installed aligned Prisma packages remain
+`prisma@7.10.1`, `@prisma/client@7.10.1`, and
+`@prisma/adapter-pg@7.10.1`; the transitive packages are
+`@prisma/config@7.10.1` and `effect@3.20.0`. Registry metadata confirms
+`@prisma/config@7.10.1` pins Effect exactly to `3.20.0`. Prisma 7.10.1
+supports Node.js 24 and the existing adapter/client are aligned at 7.10.1.
+
+Registry and upstream checks found no patched stable Prisma 7 release:
+7.10.1 is the latest stable Prisma 7 version, while 7.10.2 and 7.11.0 are
+unavailable. The aligned `7.11.0-dev.18` Prisma, Client, adapter, and config
+packages exist; their Node engine declarations include Node.js 24 and that
+config package pins Effect `3.22.1`. They are prereleases and are not an
+acceptable remediation. Prisma's
+[upstream issue #31125](https://github.com/prisma/orm/issues/31125) remains
+open. The Effect fix is described in the
+[3.22.1 release notes](https://github.com/Effect-TS/effect/releases/tag/effect%403.22.1)
+and [upstream PR #6761](https://github.com/Effect-TS/effect/pull/6761).
+`npm audit fix --force` proposes Prisma 6.12.0, an incompatible downgrade,
+and was not run. No dependency change, override, or audit suppression was
+applied.
+
+### Dependency presence and practical reachability
+
+`npm ls` confirms the path
+`@prisma/client -> prisma -> @prisma/config -> effect`. Notably, a fresh
+`npm ci --omit=dev` production install also installs this optional peer chain:
+the install contained 176 packages and `npm audit --omit=dev` reported the
+same three High package records for the one Effect advisory. Therefore,
+declaring `prisma` as a development dependency alone does not remove Effect
+from the production-only dependency graph.
+
+The application runtime imports the generated Prisma Client and
+`@prisma/adapter-pg`; application source does not import Effect, Prisma CLI,
+or `prisma.config.ts`, and no `Schema.TemplateLiteral` use was identified in
+the application. `prisma.config.ts` is loaded by CLI operations such as
+`prisma generate` and migrations, where its configuration is repository- and
+environment-controlled. No API request path was found that supplies input to
+that configuration decoder or the advisory's affected schema functionality.
+This reduces evidence of attacker-controlled runtime reachability, but does
+not make the installed vulnerable package disappear or prove what an
+unconfigured deployment artifact can load.
+
+### Production dependency separation experiment
+
+An isolated packaging check tested npm's supported
+`--omit=dev --omit=optional` installation mode using the existing lockfile and
+generated build output. It installed 35 packages; the resulting tree retained
+`@prisma/client` and `@prisma/adapter-pg` but excluded `prisma`,
+`@prisma/config`, and Effect. `npm audit --omit=dev --omit=optional`
+reported zero vulnerabilities. The copied production build started with
+placeholder, loopback-only configuration and returned `{"data":{"status":"ok"}}`
+from `/health`.
+
+This demonstrates a possible packaging control, not a deployed mitigation.
+The smoke test did not make a database connection or exercise financial
+routes; the production build must be generated in a trusted build stage
+before the CLI is omitted. No hosting provider or deployment artifact is
+configured in this repository. Any adoption must verify the selected host's
+install/prune behavior, generated-client inclusion, runtime database access,
+and separate trusted migration execution under issue #62. Do not treat
+`--omit=optional` as implemented or as project-owner risk acceptance.
+
+### Validation and release decision
+
+For comparison, a fresh standard production-only install reproduced all
+three High audit records; the tested optional-dependency omission removed
+them from that isolated package. The full and production-only audits of the
+repository dependency graph still exit 1 because Effect remains. Other
+`npm outdated` results concern unrelated packages; the latest stable Prisma 7
+remains 7.10.1. The latest full regression validation remains 176 unit tests
+and 24 guarded PostgreSQL integration tests, with 90.20% statements, 71.74%
+branches, 92.07% functions, and 92.23% lines. No application, schema, or
+dependency files were changed in this follow-up; the isolated startup test
+covers only the production package smoke path described above.
+
+**Current release readiness: NOT READY for production approval based on this
+advisory assessment alone.** No supported compatible stable Prisma 7
+remediation is available, and no production environment has adopted or
+verified the packaging mitigation. Keep issue [#60](https://github.com/bastiegag/dwmc-api/issues/60)
+open, retain the production security gate, and revisit when Prisma publishes
+an aligned stable patched release or the deployment owner verifies and
+formally dispositions the production package boundary. No residual risk is
+accepted by this report.
