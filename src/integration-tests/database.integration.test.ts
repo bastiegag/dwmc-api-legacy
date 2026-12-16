@@ -647,6 +647,298 @@ describe('PostgreSQL persistence and domain integration', () => {
         expect(await prisma.transaction.count()).toBe(0)
     })
 
+    it('rejects cross-user mutations without changing persisted resources or balances', async () => {
+        const profileOne = await getOrCreateUserProfile(userOne)
+        const profileTwo = await getOrCreateUserProfile(userTwo)
+        const profileIds = [profileOne.id, profileTwo.id]
+
+        const accountOne = await createAccount(userOne, {
+            name: 'Owner checking',
+            currentBalance: 500,
+            goal: 900,
+            color: 'primary',
+            icon: 'wallet',
+        })
+        const savingsOne = await createAccount(userOne, {
+            name: 'Owner savings',
+            currentBalance: 200,
+            color: 'success',
+            icon: 'bank',
+        })
+        const deletableAccount = await createAccount(userOne, {
+            name: 'Eligible empty account',
+            currentBalance: 0,
+            color: 'secondary',
+            icon: 'wallet',
+        })
+        const accountTwo = await createAccount(userTwo, {
+            name: 'Other checking',
+            currentBalance: 700,
+            color: 'secondary',
+            icon: 'wallet',
+        })
+        const savingsTwo = await createAccount(userTwo, {
+            name: 'Other savings',
+            currentBalance: 300,
+            color: 'info',
+            icon: 'bank',
+        })
+
+        const sectionOne = await createSection(userOne, {
+            name: 'Owner section',
+            color: 'primary',
+        })
+        const sectionTwo = await createSection(userTwo, {
+            name: 'Other section',
+            color: 'secondary',
+        })
+        const categoryOne = await createCategory(userOne, {
+            name: 'Owner category',
+            icon: 'food',
+            sectionId: sectionOne.id,
+        })
+        const categoryTwo = await createCategory(userTwo, {
+            name: 'Other category',
+            icon: 'gift',
+            sectionId: sectionTwo.id,
+        })
+        const budgetSectionOne = await createBudgetSection(userOne, {
+            name: 'Owner plan',
+            month: '2026-12',
+        })
+        const budgetSectionTwo = await createBudgetSection(userTwo, {
+            name: 'Other plan',
+            month: '2026-12',
+        })
+        const budgetOne = await createBudget(userOne, {
+            categoryId: categoryOne.id,
+            budgetSectionId: budgetSectionOne.id,
+            month: '2026-12',
+            amount: 300,
+        })
+        const budgetTwo = await createBudget(userTwo, {
+            categoryId: categoryTwo.id,
+            budgetSectionId: budgetSectionTwo.id,
+            month: '2026-12',
+            amount: 400,
+        })
+        const expenseOne = await createTransaction(userOne, {
+            type: 'EXPENSE',
+            amount: 25,
+            date: '2026-12-10',
+            accountId: accountOne.id,
+            categoryId: categoryOne.id,
+            merchant: 'Owner market',
+            note: 'Original expense',
+        })
+        const transferOne = await createTransaction(userOne, {
+            type: 'TRANSFER',
+            amount: 50,
+            date: '2026-12-11',
+            fromAccountId: accountOne.id,
+            toAccountId: savingsOne.id,
+            note: 'Original transfer',
+        })
+
+        const readPersistedState = async () => {
+            const [accounts, transactions, sections, categories, budgetSections, budgets] =
+                await Promise.all([
+                    prisma.account.findMany({
+                        where: { userProfileId: { in: profileIds } },
+                        orderBy: { id: 'asc' },
+                        select: {
+                            id: true,
+                            userProfileId: true,
+                            name: true,
+                            currentBalance: true,
+                            goal: true,
+                        },
+                    }),
+                    prisma.transaction.findMany({
+                        where: { userProfileId: { in: profileIds } },
+                        orderBy: { id: 'asc' },
+                        select: {
+                            id: true,
+                            userProfileId: true,
+                            type: true,
+                            amount: true,
+                            date: true,
+                            accountId: true,
+                            fromAccountId: true,
+                            toAccountId: true,
+                            categoryId: true,
+                            note: true,
+                        },
+                    }),
+                    prisma.section.findMany({
+                        where: { userProfileId: { in: profileIds } },
+                        orderBy: { id: 'asc' },
+                        select: { id: true, userProfileId: true, name: true, systemKey: true },
+                    }),
+                    prisma.category.findMany({
+                        where: { userProfileId: { in: profileIds } },
+                        orderBy: { id: 'asc' },
+                        select: {
+                            id: true,
+                            userProfileId: true,
+                            name: true,
+                            sectionId: true,
+                            systemKey: true,
+                        },
+                    }),
+                    prisma.budgetSection.findMany({
+                        where: { userProfileId: { in: profileIds } },
+                        orderBy: { id: 'asc' },
+                        select: { id: true, userProfileId: true, name: true, month: true },
+                    }),
+                    prisma.budget.findMany({
+                        where: { userProfileId: { in: profileIds } },
+                        orderBy: { id: 'asc' },
+                        select: {
+                            id: true,
+                            userProfileId: true,
+                            categoryId: true,
+                            budgetSectionId: true,
+                            month: true,
+                            amount: true,
+                        },
+                    }),
+                ])
+
+            return {
+                accounts: accounts.map((account) => ({
+                    ...account,
+                    currentBalance: account.currentBalance.toString(),
+                    goal: account.goal?.toString() ?? null,
+                })),
+                transactions: transactions.map((transaction) => ({
+                    ...transaction,
+                    amount: transaction.amount.toString(),
+                    date: transaction.date.toISOString(),
+                })),
+                sections,
+                categories,
+                budgetSections,
+                budgets: budgets.map((budget) => ({
+                    ...budget,
+                    amount: budget.amount.toString(),
+                })),
+            }
+        }
+
+        const before = await readPersistedState()
+        const expectUnchangedAfter = async (operation: Promise<unknown>, statusCode = 404) => {
+            await expect(operation).rejects.toMatchObject({
+                statusCode,
+            } satisfies Partial<AppError>)
+            expect(await readPersistedState()).toEqual(before)
+        }
+
+        await expectUnchangedAfter(
+            updateAccount(userTwo, accountOne.id, {
+                name: 'Unauthorized account name',
+                currentBalance: 999,
+                goal: 999,
+            }),
+        )
+        await expectUnchangedAfter(deleteAccount(userTwo, deletableAccount.id))
+
+        await expectUnchangedAfter(
+            updateTransaction(userTwo, expenseOne.id, {
+                amount: 999,
+                accountId: accountTwo.id,
+                categoryId: categoryTwo.id,
+            }),
+        )
+        await expectUnchangedAfter(deleteTransaction(userTwo, transferOne.id))
+
+        await expectUnchangedAfter(
+            updateTransaction(userOne, expenseOne.id, { accountId: accountTwo.id }),
+        )
+        await expectUnchangedAfter(
+            updateTransaction(userOne, expenseOne.id, { categoryId: categoryTwo.id }),
+        )
+        await expectUnchangedAfter(
+            updateTransaction(userOne, transferOne.id, {
+                fromAccountId: accountTwo.id,
+                toAccountId: savingsTwo.id,
+            }),
+        )
+        await expectUnchangedAfter(
+            createTransaction(userOne, {
+                type: 'TRANSFER',
+                amount: 10,
+                date: '2026-12-12',
+                fromAccountId: accountOne.id,
+                toAccountId: accountTwo.id,
+                note: null,
+            }),
+        )
+        await expectUnchangedAfter(
+            createTransaction(userOne, {
+                type: 'EXPENSE',
+                amount: 10,
+                date: '2026-12-12',
+                accountId: accountOne.id,
+                categoryId: categoryTwo.id,
+                note: null,
+            }),
+        )
+
+        await expectUnchangedAfter(
+            createCategory(userOne, {
+                name: 'Cross-user category',
+                icon: 'food',
+                sectionId: sectionTwo.id,
+            }),
+            400,
+        )
+        await expectUnchangedAfter(
+            updateCategory(userOne, categoryOne.id, { sectionId: sectionTwo.id }),
+            400,
+        )
+        await expectUnchangedAfter(
+            updateCategory(userOne, categoryTwo.id, { name: 'Unauthorized category rename' }),
+        )
+        await expectUnchangedAfter(deleteCategory(userOne, categoryTwo.id))
+        await expectUnchangedAfter(
+            updateSection(userTwo, sectionOne.id, { name: 'Unauthorized section rename' }),
+        )
+        await expectUnchangedAfter(deleteSection(userTwo, sectionOne.id))
+
+        await expectUnchangedAfter(
+            createBudget(userOne, {
+                categoryId: categoryTwo.id,
+                budgetSectionId: budgetSectionOne.id,
+                month: '2026-12',
+                amount: 10,
+            }),
+        )
+        await expectUnchangedAfter(
+            createBudget(userOne, {
+                categoryId: categoryOne.id,
+                budgetSectionId: budgetSectionTwo.id,
+                month: '2026-12',
+                amount: 10,
+            }),
+        )
+        await expectUnchangedAfter(
+            updateBudget(userOne, budgetOne.id, { categoryId: categoryTwo.id }),
+        )
+        await expectUnchangedAfter(
+            updateBudget(userOne, budgetOne.id, { budgetSectionId: budgetSectionTwo.id }),
+        )
+        await expectUnchangedAfter(updateBudget(userTwo, budgetOne.id, { amount: 999 }))
+        await expectUnchangedAfter(deleteBudget(userTwo, budgetOne.id))
+        await expectUnchangedAfter(
+            updateBudgetSection(userTwo, budgetSectionOne.id, { name: 'Unauthorized plan rename' }),
+        )
+        await expectUnchangedAfter(deleteBudgetSection(userTwo, budgetSectionOne.id))
+
+        expect(await readPersistedState()).toEqual(before)
+        expect(budgetOne.id).not.toBe(budgetTwo.id)
+    })
+
     it('preserves cents, balances, permanent deletion, and month boundaries', async () => {
         const account = await createAccount(userOne, {
             name: 'Checking',

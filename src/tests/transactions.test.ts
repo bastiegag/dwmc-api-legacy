@@ -428,6 +428,343 @@ describe('Transactions API', () => {
         expect(res.status).toBe(404)
     })
 
+    it('rejects cross-user transaction updates and deletes without financial side effects', async () => {
+        accounts.push(
+            {
+                id: 'user-one-checking',
+                userProfileId: 'profile-auth-user-1',
+                name: 'User one checking',
+                currentBalance: 420,
+                goal: 600,
+                color: '#000',
+                icon: 'wallet',
+            },
+            {
+                id: 'user-one-savings',
+                userProfileId: 'profile-auth-user-1',
+                name: 'User one savings',
+                currentBalance: 800,
+                goal: null,
+                color: '#000',
+                icon: 'bank',
+            },
+            {
+                id: 'user-two-checking',
+                userProfileId: 'profile-auth-user-2',
+                name: 'User two checking',
+                currentBalance: 310,
+                goal: null,
+                color: '#000',
+                icon: 'wallet',
+            },
+            {
+                id: 'user-two-savings',
+                userProfileId: 'profile-auth-user-2',
+                name: 'User two savings',
+                currentBalance: 510,
+                goal: null,
+                color: '#000',
+                icon: 'bank',
+            },
+        )
+        categories.push(
+            {
+                id: 'user-one-food',
+                userProfileId: 'profile-auth-user-1',
+                sectionId: 'user-one-section',
+                name: 'User one food',
+                icon: 'food',
+                systemKey: null,
+            },
+            {
+                id: 'user-two-food',
+                userProfileId: 'profile-auth-user-2',
+                sectionId: 'user-two-section',
+                name: 'User two food',
+                icon: 'food',
+                systemKey: null,
+            },
+        )
+        transactions.push(
+            {
+                id: 'user-one-income',
+                userProfileId: 'profile-auth-user-1',
+                type: 'INCOME',
+                amount: 125,
+                date: '2026-06-01',
+                accountId: 'user-one-checking',
+                categoryId: 'user-one-food',
+                createdAt: new Date(),
+                updatedAt: new Date(),
+            },
+            {
+                id: 'user-one-expense',
+                userProfileId: 'profile-auth-user-1',
+                type: 'EXPENSE',
+                amount: 45,
+                date: '2026-06-02',
+                accountId: 'user-one-checking',
+                categoryId: 'user-one-food',
+                createdAt: new Date(),
+                updatedAt: new Date(),
+            },
+            {
+                id: 'user-one-transfer',
+                userProfileId: 'profile-auth-user-1',
+                type: 'TRANSFER',
+                amount: 30,
+                date: '2026-06-03',
+                accountId: null,
+                fromAccountId: 'user-one-checking',
+                toAccountId: 'user-one-savings',
+                categoryId: null,
+                createdAt: new Date(),
+                updatedAt: new Date(),
+            },
+        )
+        const accountsBefore = accounts.map((account) => ({ ...account }))
+        const transactionsBefore = transactions.map((transaction) => ({ ...transaction }))
+
+        const mutationAttempts = [
+            {
+                id: 'user-one-income',
+                body: {
+                    amount: 999,
+                    accountId: 'user-two-checking',
+                    categoryId: 'user-two-food',
+                },
+            },
+            {
+                id: 'user-one-expense',
+                body: {
+                    amount: 999,
+                    accountId: 'user-two-checking',
+                    categoryId: 'user-two-food',
+                },
+            },
+            {
+                id: 'user-one-transfer',
+                body: {
+                    amount: 999,
+                    fromAccountId: 'user-two-checking',
+                    toAccountId: 'user-two-savings',
+                },
+            },
+        ]
+
+        for (const { id, body } of mutationAttempts) {
+            const update = await app.request(`/api/v1/transactions/${id}`, {
+                method: 'PATCH',
+                headers: { ...authHeader(TOKEN_USER_2), 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+            })
+            expect(update.status).toBe(404)
+            expect(await update.json()).toMatchObject({ error: { code: 'NOT_FOUND' } })
+
+            const deletion = await app.request(`/api/v1/transactions/${id}`, {
+                method: 'DELETE',
+                headers: authHeader(TOKEN_USER_2),
+            })
+            expect(deletion.status).toBe(404)
+            expect(await deletion.json()).toMatchObject({ error: { code: 'NOT_FOUND' } })
+        }
+
+        expect(transactions).toEqual(transactionsBefore)
+        expect(accounts).toEqual(accountsBefore)
+
+        for (const { id, amount } of [
+            { id: 'user-one-income', amount: 125 },
+            { id: 'user-one-expense', amount: 45 },
+            { id: 'user-one-transfer', amount: 30 },
+        ]) {
+            const ownerRead = await app.request(`/api/v1/transactions/${id}`, {
+                headers: authHeader(TOKEN_USER_1),
+            })
+            expect(ownerRead.status).toBe(200)
+            expect(await ownerRead.json()).toMatchObject({ data: { id, amount } })
+        }
+
+        const ownerChecking = await app.request('/api/v1/accounts/user-one-checking', {
+            headers: authHeader(TOKEN_USER_1),
+        })
+        const ownerSavings = await app.request('/api/v1/accounts/user-one-savings', {
+            headers: authHeader(TOKEN_USER_1),
+        })
+        expect(await ownerChecking.json()).toMatchObject({ data: { currentBalance: 420 } })
+        expect(await ownerSavings.json()).toMatchObject({ data: { currentBalance: 800 } })
+    })
+
+    it('rejects cross-user related transaction identifiers without persisting financial effects', async () => {
+        accounts.push(
+            {
+                id: 'related-user-one-checking',
+                userProfileId: 'profile-auth-user-1',
+                name: 'User one checking',
+                currentBalance: 250,
+                goal: null,
+                color: '#000',
+                icon: 'wallet',
+            },
+            {
+                id: 'related-user-one-savings',
+                userProfileId: 'profile-auth-user-1',
+                name: 'User one savings',
+                currentBalance: 350,
+                goal: null,
+                color: '#000',
+                icon: 'bank',
+            },
+            {
+                id: 'related-user-two-checking',
+                userProfileId: 'profile-auth-user-2',
+                name: 'User two checking',
+                currentBalance: 450,
+                goal: null,
+                color: '#000',
+                icon: 'wallet',
+            },
+            {
+                id: 'related-user-two-savings',
+                userProfileId: 'profile-auth-user-2',
+                name: 'User two savings',
+                currentBalance: 550,
+                goal: null,
+                color: '#000',
+                icon: 'bank',
+            },
+        )
+        categories.push(
+            {
+                id: 'related-user-one-category',
+                userProfileId: 'profile-auth-user-1',
+                sectionId: 'user-one-section',
+                name: 'User one category',
+                icon: 'food',
+                systemKey: null,
+            },
+            {
+                id: 'related-user-two-category',
+                userProfileId: 'profile-auth-user-2',
+                sectionId: 'user-two-section',
+                name: 'User two category',
+                icon: 'food',
+                systemKey: null,
+            },
+        )
+        transactions.push(
+            {
+                id: 'related-expense',
+                userProfileId: 'profile-auth-user-1',
+                type: 'EXPENSE',
+                amount: 25,
+                date: '2026-06-01',
+                accountId: 'related-user-one-checking',
+                categoryId: 'related-user-one-category',
+                createdAt: new Date(),
+                updatedAt: new Date(),
+            },
+            {
+                id: 'related-transfer',
+                userProfileId: 'profile-auth-user-1',
+                type: 'TRANSFER',
+                amount: 40,
+                date: '2026-06-02',
+                accountId: null,
+                fromAccountId: 'related-user-one-checking',
+                toAccountId: 'related-user-one-savings',
+                categoryId: null,
+                createdAt: new Date(),
+                updatedAt: new Date(),
+            },
+        )
+        const accountsBefore = accounts.map((account) => ({ ...account }))
+        const transactionsBefore = transactions.map((transaction) => ({ ...transaction }))
+
+        const updateAttempts = [
+            {
+                id: 'related-expense',
+                body: { accountId: 'related-user-two-checking' },
+            },
+            {
+                id: 'related-expense',
+                body: { categoryId: 'related-user-two-category' },
+            },
+            {
+                id: 'related-transfer',
+                body: {
+                    fromAccountId: 'related-user-two-checking',
+                    toAccountId: 'related-user-two-savings',
+                },
+            },
+        ]
+
+        for (const { id, body } of updateAttempts) {
+            const response = await app.request(`/api/v1/transactions/${id}`, {
+                method: 'PATCH',
+                headers: { ...authHeader(TOKEN_USER_1), 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+            })
+            expect(response.status).toBe(404)
+            expect(await response.json()).toMatchObject({ error: { code: 'NOT_FOUND' } })
+        }
+
+        const foreignCategoryCreate = await app.request('/api/v1/transactions', {
+            method: 'POST',
+            headers: { ...authHeader(TOKEN_USER_1), 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                type: 'EXPENSE',
+                amount: 12,
+                date: '2026-06-03',
+                accountId: 'related-user-one-checking',
+                categoryId: 'related-user-two-category',
+            }),
+        })
+        expect(foreignCategoryCreate.status).toBe(404)
+        expect(await foreignCategoryCreate.json()).toMatchObject({
+            error: { code: 'NOT_FOUND' },
+        })
+
+        const foreignTransferCreate = await app.request('/api/v1/transactions', {
+            method: 'POST',
+            headers: { ...authHeader(TOKEN_USER_1), 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                type: 'TRANSFER',
+                amount: 12,
+                date: '2026-06-03',
+                fromAccountId: 'related-user-one-checking',
+                toAccountId: 'related-user-two-savings',
+            }),
+        })
+        expect(foreignTransferCreate.status).toBe(404)
+        expect(await foreignTransferCreate.json()).toMatchObject({
+            error: { code: 'NOT_FOUND' },
+        })
+
+        expect(transactions).toEqual(transactionsBefore)
+        expect(accounts).toEqual(accountsBefore)
+
+        const ownerExpense = await app.request('/api/v1/transactions/related-expense', {
+            headers: authHeader(TOKEN_USER_1),
+        })
+        const ownerTransfer = await app.request('/api/v1/transactions/related-transfer', {
+            headers: authHeader(TOKEN_USER_1),
+        })
+        expect(await ownerExpense.json()).toMatchObject({
+            data: {
+                id: 'related-expense',
+                accountId: 'related-user-one-checking',
+                categoryId: 'related-user-one-category',
+            },
+        })
+        expect(await ownerTransfer.json()).toMatchObject({
+            data: {
+                id: 'related-transfer',
+                fromAccountId: 'related-user-one-checking',
+                toAccountId: 'related-user-one-savings',
+            },
+        })
+    })
+
     it('assigns Uncategorized when creating income or expense without a category', async () => {
         accounts.push({
             id: 'default-category-account',

@@ -422,6 +422,49 @@ describe('Sections API', () => {
         expect(res.status).toBe(404)
     })
 
+    it('rejects cross-user section updates and deletes without changing state', async () => {
+        const createRes = await app.request('/api/v1/sections', {
+            method: 'POST',
+            headers: {
+                ...authHeader(TOKEN_USER_2),
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ name: 'Private section', color: '#3b82f6' }),
+        })
+        const created = (await createRes.json()) as SuccessBody<Section>
+        const before = sections.map((section) => ({ ...section }))
+
+        const update = await app.request(`/api/v1/sections/${created.data.id}`, {
+            method: 'PATCH',
+            headers: {
+                ...authHeader(TOKEN_USER_1),
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ name: 'Unauthorized rename', color: '#22c55e' }),
+        })
+        expect(update.status).toBe(404)
+        expect(((await update.json()) as ErrorBody).error.code).toBe('NOT_FOUND')
+
+        const deletion = await app.request(`/api/v1/sections/${created.data.id}`, {
+            method: 'DELETE',
+            headers: authHeader(TOKEN_USER_1),
+        })
+        expect(deletion.status).toBe(404)
+        expect(((await deletion.json()) as ErrorBody).error.code).toBe('NOT_FOUND')
+        expect(sections).toEqual(before)
+
+        const ownerRead = await app.request(`/api/v1/sections/${created.data.id}`, {
+            headers: authHeader(TOKEN_USER_2),
+        })
+        expect(ownerRead.status).toBe(200)
+        expect(((await ownerRead.json()) as SuccessBody<Section>).data).toMatchObject({
+            id: created.data.id,
+            userProfileId: 'profile-auth-user-2',
+            name: 'Private section',
+            color: '#3b82f6',
+        })
+    })
+
     it("PATCH /api/v1/sections/:id updates only the authenticated user's section", async () => {
         const createRes = await app.request('/api/v1/sections', {
             method: 'POST',

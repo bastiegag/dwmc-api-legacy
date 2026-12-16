@@ -540,18 +540,23 @@ describe('Accounts API', () => {
         expect(res.status).toBe(404)
     })
 
-    it("PATCH /api/v1/accounts/:id updates only the authenticated user's account", async () => {
+    it('rejects cross-user account updates and deletes without changing state', async () => {
         const createRes = await app.request('/api/v1/accounts', {
             method: 'POST',
             headers: {
                 ...authHeader(TOKEN_USER_1),
                 'Content-Type': 'application/json',
             },
-            body: JSON.stringify({ name: 'Checking', color: '#3b82f6', icon: 'wallet' }),
+            body: JSON.stringify({
+                name: 'Checking',
+                goal: 250,
+                color: '#3b82f6',
+                icon: 'wallet',
+            }),
         })
         const created = (await createRes.json()) as SuccessBody<SerializedAccount>
 
-        const res = await app.request(`/api/v1/accounts/${created.data.id}`, {
+        const ownerUpdate = await app.request(`/api/v1/accounts/${created.data.id}`, {
             method: 'PATCH',
             headers: {
                 ...authHeader(TOKEN_USER_1),
@@ -560,19 +565,95 @@ describe('Accounts API', () => {
             body: JSON.stringify({ name: 'Main Checking' }),
         })
 
-        expect(res.status).toBe(200)
-        const body = (await res.json()) as SuccessBody<SerializedAccount>
-        expect(body.data.name).toBe('Main Checking')
+        expect(ownerUpdate.status).toBe(200)
 
-        const otherUserRes = await app.request(`/api/v1/accounts/${created.data.id}`, {
+        const userOneAccounts = await app.request('/api/v1/accounts', {
+            headers: authHeader(TOKEN_USER_1),
+        })
+        const userOneBody = (await userOneAccounts.json()) as SuccessBody<SerializedAccount[]>
+        const defaultAccount = userOneBody.data.find(({ isSystem }) => isSystem)
+        if (!defaultAccount) throw new Error('Expected the user default account')
+
+        const userTwoAccountsBefore = await app.request('/api/v1/accounts', {
+            headers: authHeader(TOKEN_USER_2),
+        })
+        const userTwoBodyBefore = (await userTwoAccountsBefore.json()) as SuccessBody<
+            SerializedAccount[]
+        >
+        expect(userTwoBodyBefore.data).toHaveLength(1)
+        expect(userTwoBodyBefore.data[0]?.isSystem).toBe(true)
+
+        const accountBefore = await app.request(`/api/v1/accounts/${created.data.id}`, {
+            headers: authHeader(TOKEN_USER_1),
+        })
+        const defaultBefore = await app.request(`/api/v1/accounts/${defaultAccount.id}`, {
+            headers: authHeader(TOKEN_USER_1),
+        })
+        const accountBeforeBody = (await accountBefore.json()) as SuccessBody<SerializedAccount>
+        const defaultBeforeBody = (await defaultBefore.json()) as SuccessBody<SerializedAccount>
+        const accountsBefore = accounts.map((account) => ({ ...account }))
+
+        const foreignPatch = await app.request(`/api/v1/accounts/${created.data.id}`, {
             method: 'PATCH',
             headers: {
                 ...authHeader(TOKEN_USER_2),
                 'Content-Type': 'application/json',
             },
-            body: JSON.stringify({ name: 'Not Allowed' }),
+            body: JSON.stringify({
+                name: 'Unauthorized update',
+                currentBalance: 900,
+                goal: 1000,
+                color: '#22c55e',
+                icon: 'bank',
+            }),
         })
-        expect(otherUserRes.status).toBe(404)
+        expect(foreignPatch.status).toBe(404)
+        expect(((await foreignPatch.json()) as ErrorBody).error.code).toBe('NOT_FOUND')
+
+        const foreignDelete = await app.request(`/api/v1/accounts/${created.data.id}`, {
+            method: 'DELETE',
+            headers: authHeader(TOKEN_USER_2),
+        })
+        expect(foreignDelete.status).toBe(404)
+        expect(((await foreignDelete.json()) as ErrorBody).error.code).toBe('NOT_FOUND')
+
+        const foreignDefaultPatch = await app.request(`/api/v1/accounts/${defaultAccount.id}`, {
+            method: 'PATCH',
+            headers: {
+                ...authHeader(TOKEN_USER_2),
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+                name: 'Unauthorized default update',
+                currentBalance: 900,
+                goal: 1000,
+                color: '#22c55e',
+                icon: 'bank',
+            }),
+        })
+        expect(foreignDefaultPatch.status).toBe(404)
+
+        const foreignDefaultDelete = await app.request(`/api/v1/accounts/${defaultAccount.id}`, {
+            method: 'DELETE',
+            headers: authHeader(TOKEN_USER_2),
+        })
+        expect(foreignDefaultDelete.status).toBe(404)
+
+        expect(accounts).toEqual(accountsBefore)
+
+        const accountAfter = await app.request(`/api/v1/accounts/${created.data.id}`, {
+            headers: authHeader(TOKEN_USER_1),
+        })
+        const defaultAfter = await app.request(`/api/v1/accounts/${defaultAccount.id}`, {
+            headers: authHeader(TOKEN_USER_1),
+        })
+        expect(await accountAfter.json()).toEqual({ data: accountBeforeBody.data })
+        expect(await defaultAfter.json()).toEqual({ data: defaultBeforeBody.data })
+
+        const userTwoAccountsAfter = await app.request('/api/v1/accounts', {
+            headers: authHeader(TOKEN_USER_2),
+        })
+        expect(await userTwoAccountsAfter.json()).toEqual({ data: userTwoBodyBefore.data })
     })
 
     it('PATCH /api/v1/accounts/:id prevents duplicate account names', async () => {

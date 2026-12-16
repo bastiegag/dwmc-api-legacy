@@ -252,6 +252,7 @@ describe('Budget sections API', () => {
                 month: '2026-06',
             },
         )
+        const foreignBefore = clone(budgetSections.find(({ id }) => id === 'foreign'))
 
         const rename = (id: string, name: string) =>
             app.request(`http://localhost/api/v1/budget-sections/${id}`, {
@@ -262,7 +263,25 @@ describe('Budget sections API', () => {
 
         expect((await rename('owned', 'New name')).status).toBe(200)
         expect((await rename('owned', 'Taken')).status).toBe(409)
-        expect((await rename('foreign', 'Changed')).status).toBe(404)
+        const foreignRename = await rename('foreign', 'Changed')
+        expect(foreignRename.status).toBe(404)
+        expect(await foreignRename.json()).toMatchObject({ error: { code: 'NOT_FOUND' } })
+
+        const foreignDelete = await app.request('http://localhost/api/v1/budget-sections/foreign', {
+            method: 'DELETE',
+            headers: authHeader(TOKEN_USER_1),
+        })
+        expect(foreignDelete.status).toBe(404)
+        expect(await foreignDelete.json()).toMatchObject({ error: { code: 'NOT_FOUND' } })
+        expect(budgetSections.find(({ id }) => id === 'foreign')).toEqual(foreignBefore)
+
+        const ownerList = await app.request(
+            'http://localhost/api/v1/budget-sections?month=2026-06',
+            { headers: authHeader(TOKEN_USER_2) },
+        )
+        expect(await ownerList.json()).toMatchObject({
+            data: expect.arrayContaining([foreignBefore]),
+        })
     })
 
     it('permanently deletes empty sections but conflicts when budgets reference them', async () => {

@@ -3,7 +3,13 @@ import { describe, it, beforeEach, expect, vi } from 'vitest'
 import { app } from '../app.js'
 import { prisma } from '../db/prisma.js'
 import { supabase } from '../lib/supabase.js'
-import { TEST_AUTH_USER_1, authHeader, clone, createSupabaseGetUserMock } from './test-utils.js'
+import {
+    TEST_AUTH_USER_1,
+    TEST_AUTH_USER_2,
+    authHeader,
+    clone,
+    createSupabaseGetUserMock,
+} from './test-utils.js'
 
 vi.mock('../lib/supabase.js', () => ({
     supabase: { auth: { getUser: vi.fn() } },
@@ -30,6 +36,7 @@ vi.mock('../db/prisma.js', () => ({
 }))
 
 const TOKEN_USER_1 = TEST_AUTH_USER_1.token
+const TOKEN_USER_2 = TEST_AUTH_USER_2.token
 
 const profilesByAuthUserId = new Map<string, any>()
 let categories: any[] = []
@@ -523,19 +530,65 @@ describe('Budgets API', () => {
     })
 
     it("GET /api/v1/budgets/:id returns 404 for another user's budget", async () => {
+        categories.push({
+            id: 'cX',
+            userProfileId: 'profile-auth-user-2',
+            name: 'Private category',
+            icon: 'lock',
+            sectionId: 'sX',
+            section: { id: 'sX', name: 'Private section', color: '#222' },
+        })
+        budgetSections.push({
+            id: 'bs-user-2',
+            userProfileId: 'profile-auth-user-2',
+            name: 'Private plan',
+            month: '2026-06',
+        })
         budgets.push({
             id: 'bX',
             userProfileId: 'profile-auth-user-2',
             categoryId: 'cX',
+            budgetSectionId: 'bs-user-2',
             month: '2026-06',
             amount: 20,
             createdAt: new Date(),
             updatedAt: new Date(),
         })
+        const before = budgets.map((budget) => ({ ...budget }))
+
         const res = await app.request('http://localhost/api/v1/budgets/bX', {
             headers: authHeader(TOKEN_USER_1),
         })
         expect(res.status).toBe(404)
+
+        const update = await app.request('http://localhost/api/v1/budgets/bX', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', ...authHeader(TOKEN_USER_1) },
+            body: JSON.stringify({ amount: 99, budgetSectionId: 'bs1' }),
+        })
+        expect(update.status).toBe(404)
+        expect(await update.json()).toMatchObject({ error: { code: 'NOT_FOUND' } })
+
+        const deletion = await app.request('http://localhost/api/v1/budgets/bX', {
+            method: 'DELETE',
+            headers: authHeader(TOKEN_USER_1),
+        })
+        expect(deletion.status).toBe(404)
+        expect(await deletion.json()).toMatchObject({ error: { code: 'NOT_FOUND' } })
+        expect(budgets).toEqual(before)
+
+        const ownerRead = await app.request('http://localhost/api/v1/budgets/bX', {
+            headers: authHeader(TOKEN_USER_2),
+        })
+        expect(ownerRead.status).toBe(200)
+        expect(await ownerRead.json()).toMatchObject({
+            data: {
+                id: 'bX',
+                amount: 20,
+                budgetSectionId: 'bs-user-2',
+                category: { id: 'cX' },
+            },
+        })
     })
 
     it('PATCH /api/v1/budgets/:id updates only the authenticated user budget', async () => {
@@ -602,11 +655,19 @@ describe('Budgets API', () => {
             id: 'b6',
             userProfileId: 'profile-auth-user-1',
             categoryId: 'c6',
+            budgetSectionId: 'bs1',
             month: '2026-06',
             amount: 50,
             createdAt: new Date(),
             updatedAt: new Date(),
         })
+        budgetSections.push({
+            id: 'bs-foreign',
+            userProfileId: 'profile-auth-user-2',
+            name: 'Foreign plan',
+            month: '2026-06',
+        })
+        const before = { ...budgets[0] }
 
         const res = await app.request('http://localhost/api/v1/budgets/b6', {
             method: 'PATCH',
@@ -614,6 +675,18 @@ describe('Budgets API', () => {
             body: JSON.stringify({ categoryId: 'c7' }),
         })
         expect(res.status).toBe(404)
+        expect(budgets[0]).toEqual(before)
+
+        const foreignSectionUpdate = await app.request('http://localhost/api/v1/budgets/b6', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', ...authHeader(TOKEN_USER_1) },
+            body: JSON.stringify({ budgetSectionId: 'bs-foreign' }),
+        })
+        expect(foreignSectionUpdate.status).toBe(404)
+        expect(await foreignSectionUpdate.json()).toMatchObject({
+            error: { code: 'NOT_FOUND' },
+        })
+        expect(budgets[0]).toEqual(before)
     })
 
     it('PATCH rejects attempts to change a budget month', async () => {

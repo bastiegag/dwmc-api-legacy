@@ -213,3 +213,53 @@ deployment footprint and verify every production deployment requirement
 above. The semver advisory was development-only and has been remediated.
 Cross-user mutation tests are recommended coverage work, not a confirmed
 vulnerability.
+
+## Authorization regression coverage follow-up (2026-12-16)
+
+Issue #63 added regression coverage for cross-user mutations without changing
+application code or the database schema. The original audit conclusion remains
+unchanged: these tests address explicit coverage gaps and do not demonstrate a
+previously unknown authorization vulnerability.
+
+HTTP-boundary tests now use the two independent authenticated test identities
+to verify that foreign-resource `PATCH` and `DELETE` requests are rejected.
+Account coverage includes a deletable zero-balance account, balance and goal
+overwrite attempts, and another user's default account. Transaction coverage
+includes income, expense, and transfer updates/deletes, attempts to change
+amounts, categories, accounts, and transfer endpoints, and rejected creates
+using foreign account, category, or transfer destination identifiers. Category
+and section update/delete attempts, foreign budget update/delete attempts,
+and budget-section relationship and ownership mutations are also covered.
+Tests assert the established `404 NOT_FOUND` behavior for foreign resources
+and the existing `400 VALIDATION_ERROR` behavior for invalid category-section
+ownership. Owner reads and mocked persisted state verify that rejected
+requests leave data and balances unchanged.
+
+The PostgreSQL integration suite adds a real-database service-level regression
+using distinct user profiles and owned accounts, transactions, categories,
+sections, budgets, and budget sections. It checks account updates/deletion,
+transaction updates/deletion and transfer endpoints, cross-user relationship
+changes and creation, and budget/category/section ownership mutations. After
+each rejected operation, the test compares persisted records, ownership,
+relationships, amounts, and account balances to a pre-operation snapshot. The
+integration case uses the existing isolated `dwmc_api_test` safety guard; no
+production database was accessed.
+
+Validation completed successfully:
+
+- `npm run validate`: passed, including formatting, lint, typecheck, 176 unit
+  tests, and build.
+- `npm run test:coverage`: passed, 176 tests. Statements: 90.20%; branches:
+  71.74%; functions: 92.07%; lines: 92.23%. The previous baseline was 172
+  tests with 88.76% statements, 69.80% branches, 92.07% functions, and 90.86%
+  lines.
+- Guarded `npm run test:integration`: passed, 24 PostgreSQL integration tests
+  (previous baseline: 23).
+- `git diff --check`: passed.
+
+No confirmed authorization vulnerability was found, and no production-code,
+schema, or financial-rule changes were needed. Coverage is not exhaustive:
+HTTP-boundary tests use the existing mocked persistence layer, while the
+real-PostgreSQL regression exercises services rather than the complete HTTP
+and Supabase authentication stack. This does not independently verify hosted
+authentication, deployment configuration, or every mutation permutation.

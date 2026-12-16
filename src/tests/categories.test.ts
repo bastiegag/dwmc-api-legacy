@@ -621,6 +621,55 @@ describe('Categories API', () => {
         expect(res.status).toBe(404)
     })
 
+    it('rejects cross-user category updates and deletes without changing state', async () => {
+        const section = await createSectionFor(TOKEN_USER_2, 'Foreign food')
+        const createRes = await app.request('/api/v1/categories', {
+            method: 'POST',
+            headers: {
+                ...authHeader(TOKEN_USER_2),
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+                name: 'Foreign groceries',
+                icon: 'shopping-cart',
+                sectionId: section.id,
+            }),
+        })
+        const created = (await createRes.json()) as SuccessBody<Category>
+        const before = categories.map((category) => ({ ...category }))
+
+        const update = await app.request(`/api/v1/categories/${created.data.id}`, {
+            method: 'PATCH',
+            headers: {
+                ...authHeader(TOKEN_USER_1),
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ name: 'Unauthorized rename', icon: 'gift' }),
+        })
+        expect(update.status).toBe(404)
+        expect(((await update.json()) as ErrorBody).error.code).toBe('NOT_FOUND')
+
+        const deletion = await app.request(`/api/v1/categories/${created.data.id}`, {
+            method: 'DELETE',
+            headers: authHeader(TOKEN_USER_1),
+        })
+        expect(deletion.status).toBe(404)
+        expect(((await deletion.json()) as ErrorBody).error.code).toBe('NOT_FOUND')
+        expect(categories).toEqual(before)
+
+        const ownerRead = await app.request(`/api/v1/categories/${created.data.id}`, {
+            headers: authHeader(TOKEN_USER_2),
+        })
+        expect(ownerRead.status).toBe(200)
+        expect(((await ownerRead.json()) as SuccessBody<Category>).data).toMatchObject({
+            id: created.data.id,
+            userProfileId: 'profile-auth-user-2',
+            name: 'Foreign groceries',
+            icon: 'shopping-cart',
+            sectionId: section.id,
+        })
+    })
+
     it("PATCH /api/v1/categories/:id updates only the authenticated user's category", async () => {
         const section = await createSectionFor(TOKEN_USER_1, 'Food')
         const createRes = await app.request('/api/v1/categories', {
