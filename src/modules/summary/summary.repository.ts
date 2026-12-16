@@ -8,13 +8,18 @@ export const findTransactionsForMonth = async (
     return prisma.transaction.findMany({
         where: {
             userProfileId,
-            isArchived: false,
             date: { gte: new Date(startIso), lt: new Date(nextMonthStartIso) },
         },
         include: {
-            account: { select: { id: true, name: true, color: true, icon: true, type: true } },
-            fromAccount: { select: { id: true, name: true, color: true, icon: true, type: true } },
-            toAccount: { select: { id: true, name: true, color: true, icon: true, type: true } },
+            account: {
+                select: { id: true, name: true, color: true, icon: true, systemKey: true },
+            },
+            fromAccount: {
+                select: { id: true, name: true, color: true, icon: true, systemKey: true },
+            },
+            toAccount: {
+                select: { id: true, name: true, color: true, icon: true, systemKey: true },
+            },
             category: {
                 select: {
                     id: true,
@@ -38,13 +43,18 @@ export const findRecentTransactionsForMonth = async (
     return prisma.transaction.findMany({
         where: {
             userProfileId,
-            isArchived: false,
             date: { gte: new Date(startIso), lt: new Date(nextMonthStartIso) },
         },
         include: {
-            account: { select: { id: true, name: true, color: true, icon: true, type: true } },
-            fromAccount: { select: { id: true, name: true, color: true, icon: true, type: true } },
-            toAccount: { select: { id: true, name: true, color: true, icon: true, type: true } },
+            account: {
+                select: { id: true, name: true, color: true, icon: true, systemKey: true },
+            },
+            fromAccount: {
+                select: { id: true, name: true, color: true, icon: true, systemKey: true },
+            },
+            toAccount: {
+                select: { id: true, name: true, color: true, icon: true, systemKey: true },
+            },
             category: {
                 select: {
                     id: true,

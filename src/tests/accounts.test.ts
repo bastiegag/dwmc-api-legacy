@@ -24,19 +24,21 @@ vi.mock('../lib/supabase.js', () => ({
 vi.mock('../db/prisma.js', () => ({
     prisma: {
         $queryRaw: vi.fn(),
+        $transaction: vi.fn(),
         userProfile: {
             upsert: vi.fn(),
         },
         account: {
             findMany: vi.fn(),
             findFirst: vi.fn(),
+            findUnique: vi.fn(),
+            upsert: vi.fn(),
             create: vi.fn(),
             update: vi.fn(),
+            delete: vi.fn(),
         },
-        transaction: {
-            aggregate: vi.fn(),
-            groupBy: vi.fn(),
-        },
+        section: { upsert: vi.fn() },
+        category: { upsert: vi.fn() },
     },
 }))
 
@@ -56,12 +58,11 @@ type Account = {
     id: string
     userProfileId: string
     name: string
-    type: string
-    startingBalance: number
+    currentBalance: number
     goal: number | null
     color: string
     icon: string
-    isArchived: boolean
+    systemKey: string | null
     createdAt: Date
     updatedAt: Date
 }
@@ -70,13 +71,11 @@ type SerializedAccount = {
     id: string
     userProfileId: string
     name: string
-    type: string
-    startingBalance: number
     currentBalance: number
     goal: number | null
     color: string
     icon: string
-    isArchived: boolean
+    isSystem: boolean
     createdAt: string
     updatedAt: string
 }
@@ -87,7 +86,6 @@ const TOKEN_USER_2 = TEST_AUTH_USER_2.token
 const profilesByAuthUserId = new Map<string, Profile>()
 let accounts: Account[] = []
 let accountCounter = 1
-let balanceSums: Record<string, number> = {}
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- Vitest/Prisma mock interop */
 const configureSupabaseMock = () => {
@@ -97,6 +95,10 @@ const configureSupabaseMock = () => {
 }
 
 const configurePrismaMocks = () => {
+    ;(prisma.$transaction as any).mockImplementation(async (operation: any) => operation(prisma))
+    ;(prisma.$queryRaw as any).mockResolvedValue([])
+    ;(prisma.section.upsert as any).mockResolvedValue({ id: 'default-other' })
+    ;(prisma.category.upsert as any).mockResolvedValue({})
     ;(prisma.userProfile.upsert as any).mockImplementation(
         async ({ where, update, create }: any) => {
             const existing = profilesByAuthUserId.get(where.authUserId)
@@ -128,14 +130,6 @@ const configurePrismaMocks = () => {
     ;(prisma.account.findMany as any).mockImplementation(async ({ where, orderBy }: any) => {
         let result = accounts.filter((account) => account.userProfileId === where.userProfileId)
 
-        if (where.isArchived !== undefined) {
-            result = result.filter((account) => account.isArchived === where.isArchived)
-        }
-
-        if (where.type !== undefined) {
-            result = result.filter((account) => account.type === where.type)
-        }
-
         if (orderBy?.name === 'asc') {
             result = [...result].sort((a, b) => a.name.localeCompare(b.name))
         }
@@ -155,22 +149,53 @@ const configurePrismaMocks = () => {
 
         return found ? clone(found) : null
     })
+    ;(prisma.account.findUnique as any).mockImplementation(async ({ where }: any) => {
+        const key = where.userProfileId_systemKey
+        const found = accounts.find(
+            (account) =>
+                account.userProfileId === key.userProfileId && account.systemKey === key.systemKey,
+        )
+        return found ? clone(found) : null
+    })
     ;(prisma.account.create as any).mockImplementation(async ({ data }: any) => {
         const now = new Date()
         const account: Account = {
             id: `account-${accountCounter++}`,
             userProfileId: data.userProfileId,
             name: data.name,
-            type: data.type ?? 'CHECKING',
-            startingBalance: data.startingBalance ?? 0,
+            currentBalance: data.currentBalance ?? 0,
             goal: data.goal ?? null,
             color: data.color,
             icon: data.icon,
-            isArchived: false,
+            systemKey: data.systemKey ?? null,
             createdAt: now,
             updatedAt: now,
         }
 
+        accounts.push(account)
+        return clone(account)
+    })
+    ;(prisma.account.upsert as any).mockImplementation(async ({ where, create }: any) => {
+        const key = where.userProfileId_systemKey
+        const existing = accounts.find(
+            (account) =>
+                account.userProfileId === key.userProfileId && account.systemKey === key.systemKey,
+        )
+        if (existing) return clone(existing)
+
+        const now = new Date()
+        const account: Account = {
+            id: `account-${accountCounter++}`,
+            userProfileId: create.userProfileId,
+            name: create.name,
+            currentBalance: create.currentBalance ?? 0,
+            goal: create.goal ?? null,
+            color: create.color,
+            icon: create.icon,
+            systemKey: create.systemKey ?? null,
+            createdAt: now,
+            updatedAt: now,
+        }
         accounts.push(account)
         return clone(account)
     })
@@ -187,64 +212,39 @@ const configurePrismaMocks = () => {
         const next: Account = {
             ...current,
             ...(data.name !== undefined ? { name: data.name } : {}),
-            ...(data.type !== undefined ? { type: data.type } : {}),
-            ...(data.startingBalance !== undefined
-                ? { startingBalance: data.startingBalance }
-                : {}),
+            ...(data.currentBalance !== undefined ? { currentBalance: data.currentBalance } : {}),
             ...(data.goal !== undefined ? { goal: data.goal } : {}),
             ...(data.color !== undefined ? { color: data.color } : {}),
             ...(data.icon !== undefined ? { icon: data.icon } : {}),
-            ...(data.isArchived !== undefined ? { isArchived: data.isArchived } : {}),
             updatedAt: new Date(),
         }
 
         accounts[index] = next
         return clone(next)
     })
-    ;(prisma.transaction.groupBy as any).mockImplementation(async () => {
-        const accountId = accounts[0]?.id
-        if (!accountId) return []
-
-        return [
-            {
-                type: 'INCOME',
-                accountId,
-                fromAccountId: null,
-                toAccountId: null,
-                _sum: { amount: balanceSums.INCOME ?? 0 },
-            },
-            {
-                type: 'EXPENSE',
-                accountId,
-                fromAccountId: null,
-                toAccountId: null,
-                _sum: { amount: balanceSums.EXPENSE ?? 0 },
-            },
-            {
-                type: 'ADJUSTMENT',
-                accountId,
-                fromAccountId: null,
-                toAccountId: null,
-                _sum: { amount: balanceSums.ADJUSTMENT ?? 0 },
-            },
-            {
-                type: 'TRANSFER',
-                accountId: null,
-                fromAccountId: null,
-                toAccountId: accountId,
-                _sum: { amount: balanceSums.TRANSFER_IN ?? 0 },
-            },
-            {
-                type: 'TRANSFER',
-                accountId: null,
-                fromAccountId: accountId,
-                toAccountId: null,
-                _sum: { amount: balanceSums.TRANSFER_OUT ?? 0 },
-            },
-        ]
+    ;(prisma.account.delete as any).mockImplementation(async ({ where }: any) => {
+        const index = accounts.findIndex(
+            (account) => account.id === where.id && account.userProfileId === where.userProfileId,
+        )
+        if (index < 0) throw new Error('Account not found')
+        return clone(accounts.splice(index, 1)[0])
     })
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */
+
+const createAccountForTest = async (currentBalance: number, token = TOKEN_USER_1) => {
+    const response = await app.request('/api/v1/accounts', {
+        method: 'POST',
+        headers: { ...authHeader(token), 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            name: 'Reconciliation account',
+            currentBalance,
+            color: '#3b82f6',
+            icon: 'wallet',
+        }),
+    })
+    return (await response.json()) as SuccessBody<SerializedAccount>
+}
 
 describe('Accounts API', () => {
     beforeEach(() => {
@@ -252,7 +252,6 @@ describe('Accounts API', () => {
         profilesByAuthUserId.clear()
         accounts = []
         accountCounter = 1
-        balanceSums = {}
 
         configureSupabaseMock()
         configurePrismaMocks()
@@ -296,9 +295,10 @@ describe('Accounts API', () => {
         expect(res.status).toBe(201)
         const body = (await res.json()) as SuccessBody<SerializedAccount>
         expect(body.data.name).toBe('Checking')
+        expect(body.data.isSystem).toBe(false)
     })
 
-    it('creating an account defaults type to CHECKING if not provided', async () => {
+    it('defaults currentBalance to zero if not provided', async () => {
         const res = await app.request('/api/v1/accounts', {
             method: 'POST',
             headers: {
@@ -310,22 +310,155 @@ describe('Accounts API', () => {
 
         expect(res.status).toBe(201)
         const body = (await res.json()) as SuccessBody<SerializedAccount>
-        expect(body.data.type).toBe('CHECKING')
+        expect(body.data.currentBalance).toBe(0)
+        expect(body.data).not.toHaveProperty('type')
     })
 
-    it('creating an account defaults startingBalance to 0 if not provided', async () => {
-        const res = await app.request('/api/v1/accounts', {
+    it('provisions an editable default account and exposes only derived system metadata', async () => {
+        const list = await app.request('/api/v1/accounts', {
+            headers: authHeader(TOKEN_USER_1),
+        })
+        const listed = (await list.json()) as SuccessBody<SerializedAccount[]>
+        const defaultAccount = listed.data.find(({ isSystem }) => isSystem)
+
+        expect(list.status).toBe(200)
+        expect(defaultAccount).toMatchObject({
+            name: 'Main account',
+            currentBalance: 0,
+            goal: null,
+            color: 'primary',
+            icon: 'wallet',
+            isSystem: true,
+        })
+        expect(defaultAccount).not.toHaveProperty('systemKey')
+
+        const update = await app.request(`/api/v1/accounts/${defaultAccount!.id}`, {
+            method: 'PATCH',
+            headers: {
+                ...authHeader(TOKEN_USER_1),
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+                name: 'Everyday',
+                currentBalance: 125.5,
+                goal: 500,
+                color: 'success',
+                icon: 'bank',
+            }),
+        })
+        const updated = (await update.json()) as SuccessBody<SerializedAccount>
+        expect(update.status).toBe(200)
+        expect(updated.data).toMatchObject({
+            id: defaultAccount!.id,
+            name: 'Everyday',
+            currentBalance: 125.5,
+            goal: 500,
+            color: 'success',
+            icon: 'bank',
+            isSystem: true,
+        })
+        expect(updated.data).not.toHaveProperty('systemKey')
+
+        const ordinary = await app.request('/api/v1/accounts', {
             method: 'POST',
             headers: {
                 ...authHeader(TOKEN_USER_1),
                 'Content-Type': 'application/json',
             },
-            body: JSON.stringify({ name: 'My Account', color: '#3b82f6', icon: 'wallet' }),
+            body: JSON.stringify({ name: 'Main account', color: 'primary', icon: 'wallet' }),
         })
+        expect(ordinary.status).toBe(201)
+        expect(((await ordinary.json()) as SuccessBody<SerializedAccount>).data.isSystem).toBe(
+            false,
+        )
 
-        expect(res.status).toBe(201)
-        const body = (await res.json()) as SuccessBody<SerializedAccount>
-        expect(body.data.startingBalance).toBe(0)
+        const forbiddenCreate = await app.request('/api/v1/accounts', {
+            method: 'POST',
+            headers: {
+                ...authHeader(TOKEN_USER_1),
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+                name: 'Forged default',
+                color: 'primary',
+                icon: 'wallet',
+                isSystem: true,
+            }),
+        })
+        expect(forbiddenCreate.status).toBe(422)
+
+        const forbiddenUpdate = await app.request(`/api/v1/accounts/${defaultAccount!.id}`, {
+            method: 'PATCH',
+            headers: {
+                ...authHeader(TOKEN_USER_1),
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ systemKey: null }),
+        })
+        expect(forbiddenUpdate.status).toBe(422)
+    })
+
+    it.each([1250.75, -850.25, 0])(
+        'creates an account with currentBalance %s',
+        async (currentBalance) => {
+            const res = await app.request('/api/v1/accounts', {
+                method: 'POST',
+                headers: {
+                    ...authHeader(TOKEN_USER_1),
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    name: `Balance ${currentBalance}`,
+                    currentBalance,
+                    color: '#3b82f6',
+                    icon: 'wallet',
+                }),
+            })
+
+            expect(res.status).toBe(201)
+            const body = (await res.json()) as SuccessBody<SerializedAccount>
+            expect(body.data.currentBalance).toBe(currentBalance)
+        },
+    )
+
+    it('overwrites currentBalance when supplied and preserves it when omitted', async () => {
+        const account = await createAccountForTest(125.75)
+
+        const overwrite = await app.request(`/api/v1/accounts/${account.data.id}`, {
+            method: 'PATCH',
+            headers: {
+                ...authHeader(TOKEN_USER_1),
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ currentBalance: -850.25 }),
+        })
+        expect(overwrite.status).toBe(200)
+        expect(
+            ((await overwrite.json()) as SuccessBody<SerializedAccount>).data.currentBalance,
+        ).toBe(-850.25)
+
+        const metadataOnly = await app.request(`/api/v1/accounts/${account.data.id}`, {
+            method: 'PATCH',
+            headers: {
+                ...authHeader(TOKEN_USER_1),
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ name: 'Renamed' }),
+        })
+        expect(metadataOnly.status).toBe(200)
+        expect(
+            ((await metadataOnly.json()) as SuccessBody<SerializedAccount>).data.currentBalance,
+        ).toBe(-850.25)
+
+        const zero = await app.request(`/api/v1/accounts/${account.data.id}`, {
+            method: 'PATCH',
+            headers: {
+                ...authHeader(TOKEN_USER_1),
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ currentBalance: 0 }),
+        })
+        expect(((await zero.json()) as SuccessBody<SerializedAccount>).data.currentBalance).toBe(0)
     })
 
     it('creating a duplicate account for the same user returns 409', async () => {
@@ -377,98 +510,16 @@ describe('Accounts API', () => {
 
         expect(res.status).toBe(200)
         const body = (await res.json()) as SuccessBody<SerializedAccount[]>
-        expect(body.data).toHaveLength(1)
-        expect(body.data[0]!.name).toBe('Checking')
+        expect(body.data).toHaveLength(2)
+        expect(body.data.map(({ name }) => name)).toEqual(['Checking', 'Main account'])
+        expect(body.data.find(({ name }) => name === 'Main account')?.isSystem).toBe(true)
     })
 
-    it('listing accounts excludes archived accounts by default', async () => {
-        const createRes = await app.request('/api/v1/accounts', {
-            method: 'POST',
-            headers: {
-                ...authHeader(TOKEN_USER_1),
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ name: 'Checking', color: '#3b82f6', icon: 'wallet' }),
-        })
-        const created = (await createRes.json()) as SuccessBody<SerializedAccount>
-
-        await app.request(`/api/v1/accounts/${created.data.id}`, {
-            method: 'DELETE',
+    it('rejects the removed includeArchived query parameter', async () => {
+        const response = await app.request('/api/v1/accounts?includeArchived=true', {
             headers: authHeader(TOKEN_USER_1),
         })
-
-        const res = await app.request('/api/v1/accounts', {
-            headers: authHeader(TOKEN_USER_1),
-        })
-
-        expect(res.status).toBe(200)
-        const body = (await res.json()) as SuccessBody<SerializedAccount[]>
-        expect(body.data).toHaveLength(0)
-    })
-
-    it('includeArchived=true includes archived accounts', async () => {
-        const createRes = await app.request('/api/v1/accounts', {
-            method: 'POST',
-            headers: {
-                ...authHeader(TOKEN_USER_1),
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ name: 'Checking', color: '#3b82f6', icon: 'wallet' }),
-        })
-        const created = (await createRes.json()) as SuccessBody<SerializedAccount>
-
-        await app.request(`/api/v1/accounts/${created.data.id}`, {
-            method: 'DELETE',
-            headers: authHeader(TOKEN_USER_1),
-        })
-
-        const res = await app.request('/api/v1/accounts?includeArchived=true', {
-            headers: authHeader(TOKEN_USER_1),
-        })
-
-        expect(res.status).toBe(200)
-        const body = (await res.json()) as SuccessBody<SerializedAccount[]>
-        expect(body.data).toHaveLength(1)
-        expect(body.data[0]!.isArchived).toBe(true)
-    })
-
-    it('filtering by type works', async () => {
-        await app.request('/api/v1/accounts', {
-            method: 'POST',
-            headers: {
-                ...authHeader(TOKEN_USER_1),
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-                name: 'Checking',
-                type: 'CHECKING',
-                color: '#3b82f6',
-                icon: 'wallet',
-            }),
-        })
-
-        await app.request('/api/v1/accounts', {
-            method: 'POST',
-            headers: {
-                ...authHeader(TOKEN_USER_1),
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-                name: 'Visa',
-                type: 'CREDIT_CARD',
-                color: '#ef4444',
-                icon: 'credit-card',
-            }),
-        })
-
-        const res = await app.request('/api/v1/accounts?type=CREDIT_CARD', {
-            headers: authHeader(TOKEN_USER_1),
-        })
-
-        expect(res.status).toBe(200)
-        const body = (await res.json()) as SuccessBody<SerializedAccount[]>
-        expect(body.data).toHaveLength(1)
-        expect(body.data[0]!.name).toBe('Visa')
+        expect(response.status).toBe(422)
     })
 
     it("GET /api/v1/accounts/:id returns 404 for another user's account", async () => {
@@ -489,18 +540,23 @@ describe('Accounts API', () => {
         expect(res.status).toBe(404)
     })
 
-    it("PATCH /api/v1/accounts/:id updates only the authenticated user's account", async () => {
+    it('rejects cross-user account updates and deletes without changing state', async () => {
         const createRes = await app.request('/api/v1/accounts', {
             method: 'POST',
             headers: {
                 ...authHeader(TOKEN_USER_1),
                 'Content-Type': 'application/json',
             },
-            body: JSON.stringify({ name: 'Checking', color: '#3b82f6', icon: 'wallet' }),
+            body: JSON.stringify({
+                name: 'Checking',
+                goal: 250,
+                color: '#3b82f6',
+                icon: 'wallet',
+            }),
         })
         const created = (await createRes.json()) as SuccessBody<SerializedAccount>
 
-        const res = await app.request(`/api/v1/accounts/${created.data.id}`, {
+        const ownerUpdate = await app.request(`/api/v1/accounts/${created.data.id}`, {
             method: 'PATCH',
             headers: {
                 ...authHeader(TOKEN_USER_1),
@@ -509,19 +565,95 @@ describe('Accounts API', () => {
             body: JSON.stringify({ name: 'Main Checking' }),
         })
 
-        expect(res.status).toBe(200)
-        const body = (await res.json()) as SuccessBody<SerializedAccount>
-        expect(body.data.name).toBe('Main Checking')
+        expect(ownerUpdate.status).toBe(200)
 
-        const otherUserRes = await app.request(`/api/v1/accounts/${created.data.id}`, {
+        const userOneAccounts = await app.request('/api/v1/accounts', {
+            headers: authHeader(TOKEN_USER_1),
+        })
+        const userOneBody = (await userOneAccounts.json()) as SuccessBody<SerializedAccount[]>
+        const defaultAccount = userOneBody.data.find(({ isSystem }) => isSystem)
+        if (!defaultAccount) throw new Error('Expected the user default account')
+
+        const userTwoAccountsBefore = await app.request('/api/v1/accounts', {
+            headers: authHeader(TOKEN_USER_2),
+        })
+        const userTwoBodyBefore = (await userTwoAccountsBefore.json()) as SuccessBody<
+            SerializedAccount[]
+        >
+        expect(userTwoBodyBefore.data).toHaveLength(1)
+        expect(userTwoBodyBefore.data[0]?.isSystem).toBe(true)
+
+        const accountBefore = await app.request(`/api/v1/accounts/${created.data.id}`, {
+            headers: authHeader(TOKEN_USER_1),
+        })
+        const defaultBefore = await app.request(`/api/v1/accounts/${defaultAccount.id}`, {
+            headers: authHeader(TOKEN_USER_1),
+        })
+        const accountBeforeBody = (await accountBefore.json()) as SuccessBody<SerializedAccount>
+        const defaultBeforeBody = (await defaultBefore.json()) as SuccessBody<SerializedAccount>
+        const accountsBefore = accounts.map((account) => ({ ...account }))
+
+        const foreignPatch = await app.request(`/api/v1/accounts/${created.data.id}`, {
             method: 'PATCH',
             headers: {
                 ...authHeader(TOKEN_USER_2),
                 'Content-Type': 'application/json',
             },
-            body: JSON.stringify({ name: 'Not Allowed' }),
+            body: JSON.stringify({
+                name: 'Unauthorized update',
+                currentBalance: 900,
+                goal: 1000,
+                color: '#22c55e',
+                icon: 'bank',
+            }),
         })
-        expect(otherUserRes.status).toBe(404)
+        expect(foreignPatch.status).toBe(404)
+        expect(((await foreignPatch.json()) as ErrorBody).error.code).toBe('NOT_FOUND')
+
+        const foreignDelete = await app.request(`/api/v1/accounts/${created.data.id}`, {
+            method: 'DELETE',
+            headers: authHeader(TOKEN_USER_2),
+        })
+        expect(foreignDelete.status).toBe(404)
+        expect(((await foreignDelete.json()) as ErrorBody).error.code).toBe('NOT_FOUND')
+
+        const foreignDefaultPatch = await app.request(`/api/v1/accounts/${defaultAccount.id}`, {
+            method: 'PATCH',
+            headers: {
+                ...authHeader(TOKEN_USER_2),
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+                name: 'Unauthorized default update',
+                currentBalance: 900,
+                goal: 1000,
+                color: '#22c55e',
+                icon: 'bank',
+            }),
+        })
+        expect(foreignDefaultPatch.status).toBe(404)
+
+        const foreignDefaultDelete = await app.request(`/api/v1/accounts/${defaultAccount.id}`, {
+            method: 'DELETE',
+            headers: authHeader(TOKEN_USER_2),
+        })
+        expect(foreignDefaultDelete.status).toBe(404)
+
+        expect(accounts).toEqual(accountsBefore)
+
+        const accountAfter = await app.request(`/api/v1/accounts/${created.data.id}`, {
+            headers: authHeader(TOKEN_USER_1),
+        })
+        const defaultAfter = await app.request(`/api/v1/accounts/${defaultAccount.id}`, {
+            headers: authHeader(TOKEN_USER_1),
+        })
+        expect(await accountAfter.json()).toEqual({ data: accountBeforeBody.data })
+        expect(await defaultAfter.json()).toEqual({ data: defaultBeforeBody.data })
+
+        const userTwoAccountsAfter = await app.request('/api/v1/accounts', {
+            headers: authHeader(TOKEN_USER_2),
+        })
+        expect(await userTwoAccountsAfter.json()).toEqual({ data: userTwoBodyBefore.data })
     })
 
     it('PATCH /api/v1/accounts/:id prevents duplicate account names', async () => {
@@ -558,7 +690,7 @@ describe('Accounts API', () => {
         expect(body.error.code).toBe('CONFLICT')
     })
 
-    it('DELETE /api/v1/accounts/:id soft deletes by setting isArchived to true', async () => {
+    it('DELETE /api/v1/accounts/:id permanently deletes a zero-balance account', async () => {
         const createRes = await app.request('/api/v1/accounts', {
             method: 'POST',
             headers: {
@@ -576,56 +708,17 @@ describe('Accounts API', () => {
 
         expect(res.status).toBe(200)
         const body = (await res.json()) as SuccessBody<SerializedAccount>
-        expect(body.data.isArchived).toBe(true)
-    })
+        expect(body.data.currentBalance).toBe(0)
+        expect(accounts.some((account) => account.id === created.data.id)).toBe(false)
 
-    it('currentBalance is returned and equals startingBalance', async () => {
-        const res = await app.request('/api/v1/accounts', {
-            method: 'POST',
-            headers: {
-                ...authHeader(TOKEN_USER_1),
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-                name: 'Checking',
-                startingBalance: 1250.75,
-                color: '#3b82f6',
-                icon: 'wallet',
-            }),
-        })
-
-        expect(res.status).toBe(201)
-        const body = (await res.json()) as SuccessBody<SerializedAccount>
-        expect(body.data.startingBalance).toBe(1250.75)
-        expect(body.data.currentBalance).toBe(1250.75)
-        expect(body.data.currentBalance).toBe(body.data.startingBalance)
-    })
-
-    it('lists multiple accounts with one grouped balance query', async () => {
-        await Promise.all(
-            ['Checking', 'Savings'].map((name) =>
-                app.request('/api/v1/accounts', {
-                    method: 'POST',
-                    headers: {
-                        ...authHeader(TOKEN_USER_1),
-                        'Content-Type': 'application/json',
-                    },
-                    body: JSON.stringify({ name, color: '#3b82f6', icon: 'wallet' }),
-                }),
-            ),
-        )
-        vi.mocked(prisma.transaction.groupBy).mockClear()
-
-        const res = await app.request('/api/v1/accounts', {
+        const repeatedDelete = await app.request(`/api/v1/accounts/${created.data.id}`, {
+            method: 'DELETE',
             headers: authHeader(TOKEN_USER_1),
         })
-
-        expect(res.status).toBe(200)
-        expect(((await res.json()) as SuccessBody<SerializedAccount[]>).data).toHaveLength(2)
-        expect(prisma.transaction.groupBy).toHaveBeenCalledTimes(1)
+        expect(repeatedDelete.status).toBe(404)
     })
 
-    it('calculates currentBalance from starting balance and transaction movements', async () => {
+    it('rejects deleting an account with a non-zero balance', async () => {
         const createRes = await app.request('/api/v1/accounts', {
             method: 'POST',
             headers: {
@@ -633,107 +726,63 @@ describe('Accounts API', () => {
                 'Content-Type': 'application/json',
             },
             body: JSON.stringify({
-                name: 'Checking',
-                startingBalance: 100,
-                color: '#3b82f6',
+                name: 'Nonzero',
+                currentBalance: -0.01,
+                color: 'primary',
                 icon: 'wallet',
             }),
         })
         const created = (await createRes.json()) as SuccessBody<SerializedAccount>
 
-        balanceSums = {
-            INCOME: 250.25,
-            EXPENSE: 80.1,
-            ADJUSTMENT: -10,
-            TRANSFER_IN: 50,
-            TRANSFER_OUT: 20,
-        }
-
-        const res = await app.request(`/api/v1/accounts/${created.data.id}`, {
+        const response = await app.request(`/api/v1/accounts/${created.data.id}`, {
+            method: 'DELETE',
             headers: authHeader(TOKEN_USER_1),
         })
-
-        expect(res.status).toBe(200)
-        const body = (await res.json()) as SuccessBody<SerializedAccount>
-        expect(body.data.currentBalance).toBeCloseTo(290.15, 10)
+        expect(response.status).toBe(409)
+        expect(accounts.some((account) => account.id === created.data.id)).toBe(true)
     })
 
-    it('calculates fractional cents exactly across negative balances and transfers', async () => {
-        const createRes = await app.request('/api/v1/accounts', {
-            method: 'POST',
+    it('protects the renamed default account from deletion at every balance', async () => {
+        const list = await app.request('/api/v1/accounts', {
+            headers: authHeader(TOKEN_USER_1),
+        })
+        const body = (await list.json()) as SuccessBody<SerializedAccount[]>
+        const defaultAccount = body.data.find(({ isSystem }) => isSystem)!
+
+        const rename = await app.request(`/api/v1/accounts/${defaultAccount.id}`, {
+            method: 'PATCH',
             headers: {
                 ...authHeader(TOKEN_USER_1),
                 'Content-Type': 'application/json',
             },
-            body: JSON.stringify({
-                name: 'Precise Balance',
-                startingBalance: -0.1,
-                color: '#3b82f6',
-                icon: 'wallet',
-            }),
+            body: JSON.stringify({ name: 'Renamed default' }),
         })
-        const created = (await createRes.json()) as SuccessBody<SerializedAccount>
+        expect(rename.status).toBe(200)
 
-        balanceSums = {
-            INCOME: 0.2,
-            EXPENSE: 0.1,
-            ADJUSTMENT: -0.3,
-            TRANSFER_IN: 0.4,
-            TRANSFER_OUT: 0.2,
+        for (const currentBalance of [0, 100, -100]) {
+            await app.request(`/api/v1/accounts/${defaultAccount.id}`, {
+                method: 'PATCH',
+                headers: {
+                    ...authHeader(TOKEN_USER_1),
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ currentBalance }),
+            })
+            const response = await app.request(`/api/v1/accounts/${defaultAccount.id}`, {
+                method: 'DELETE',
+                headers: authHeader(TOKEN_USER_1),
+            })
+            expect(response.status).toBe(409)
+            expect(((await response.json()) as ErrorBody).error).toMatchObject({
+                code: 'CONFLICT',
+                message: 'The default account cannot be deleted.',
+            })
         }
-
-        const res = await app.request(`/api/v1/accounts/${created.data.id}`, {
-            headers: authHeader(TOKEN_USER_1),
-        })
-
-        expect(res.status).toBe(200)
-        const body = (await res.json()) as SuccessBody<SerializedAccount>
-        expect(body.data.currentBalance).toBe(-0.1)
+        expect(accounts.some((account) => account.id === defaultAccount.id)).toBe(true)
     })
 
-    it('negative startingBalance is allowed for credit cards or loans', async () => {
+    it('allows a positive goal on any account', async () => {
         const res = await app.request('/api/v1/accounts', {
-            method: 'POST',
-            headers: {
-                ...authHeader(TOKEN_USER_1),
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-                name: 'Credit Card',
-                type: 'CREDIT_CARD',
-                startingBalance: -850,
-                color: '#ef4444',
-                icon: 'credit-card',
-            }),
-        })
-
-        expect(res.status).toBe(201)
-        const body = (await res.json()) as SuccessBody<SerializedAccount>
-        expect(body.data.startingBalance).toBe(-850)
-        expect(body.data.currentBalance).toBe(-850)
-    })
-
-    it('accepts a positive goal only for savings accounts', async () => {
-        const savingsRes = await app.request('/api/v1/accounts', {
-            method: 'POST',
-            headers: {
-                ...authHeader(TOKEN_USER_1),
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-                name: 'Emergency Fund',
-                type: 'SAVINGS',
-                goal: 10000,
-                color: '#22c55e',
-                icon: 'piggy-bank',
-            }),
-        })
-
-        expect(savingsRes.status).toBe(201)
-        const savingsBody = (await savingsRes.json()) as SuccessBody<SerializedAccount>
-        expect(savingsBody.data.goal).toBe(10000)
-
-        const checkingRes = await app.request('/api/v1/accounts', {
             method: 'POST',
             headers: {
                 ...authHeader(TOKEN_USER_1),
@@ -747,7 +796,8 @@ describe('Accounts API', () => {
             }),
         })
 
-        expect(checkingRes.status).toBe(422)
+        expect(res.status).toBe(201)
+        expect(((await res.json()) as SuccessBody<SerializedAccount>).data.goal).toBe(100)
     })
 
     it('rejects zero and negative goals', async () => {
@@ -760,7 +810,6 @@ describe('Accounts API', () => {
                 },
                 body: JSON.stringify({
                     name: `Invalid goal ${goal}`,
-                    type: 'SAVINGS',
                     goal,
                     color: '#22c55e',
                     icon: 'piggy-bank',

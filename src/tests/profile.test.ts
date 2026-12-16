@@ -17,10 +17,14 @@ vi.mock('../lib/supabase.js', () => ({
 
 vi.mock('../db/prisma.js', () => ({
     prisma: {
+        $transaction: vi.fn(),
         userProfile: {
             upsert: vi.fn(),
             update: vi.fn(),
         },
+        section: { upsert: vi.fn() },
+        category: { upsert: vi.fn() },
+        account: { findUnique: vi.fn(), findMany: vi.fn(), upsert: vi.fn() },
     },
 }))
 
@@ -42,6 +46,12 @@ const profiles = new Map<string, Profile>()
 const clone = <T>(value: T): T => structuredClone(value)
 
 const configureMocks = () => {
+    ;(prisma.$transaction as any).mockImplementation(async (operation: any) => operation(prisma))
+    ;(prisma.section.upsert as any).mockResolvedValue({ id: 'default-other' })
+    ;(prisma.category.upsert as any).mockResolvedValue({})
+    ;(prisma.account.findUnique as any).mockResolvedValue(null)
+    ;(prisma.account.findMany as any).mockResolvedValue([])
+    ;(prisma.account.upsert as any).mockResolvedValue({})
     vi.mocked(supabase.auth.getUser).mockImplementation(
         createSupabaseGetUserMock(undefined, 'Invalid JWT') as never,
     )
@@ -107,6 +117,31 @@ describe('Profile API', () => {
         expect(firstBody.data.id).toBe(secondBody.data.id)
         expect(profiles).toHaveLength(1)
         expect(firstBody.data.authUserId).toBe(TEST_AUTH_USER_1.id)
+        expect(prisma.section.upsert).toHaveBeenLastCalledWith(
+            expect.objectContaining({ update: {} }),
+        )
+        expect(prisma.category.upsert).toHaveBeenLastCalledWith(
+            expect.objectContaining({ update: {} }),
+        )
+        expect(prisma.account.upsert).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                where: {
+                    userProfileId_systemKey: {
+                        userProfileId: 'profile-auth-user-1',
+                        systemKey: 'DEFAULT',
+                    },
+                },
+                update: {},
+                create: expect.objectContaining({
+                    name: 'Main account',
+                    currentBalance: 0,
+                    goal: null,
+                    color: 'primary',
+                    icon: 'wallet',
+                    systemKey: 'DEFAULT',
+                }),
+            }),
+        )
     })
 
     it('updates editable fields and ignores identity fields by rejecting them', async () => {

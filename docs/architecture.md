@@ -1,82 +1,74 @@
 # Architecture
 
-## Runtime
+## Runtime and trust boundaries
 
-DWMC V1 runs locally. The browser uses the local Vite frontend, which calls the
-local Hono API. Prisma connects that API to local PostgreSQL. Supabase is the
-only hosted service and is used only for Auth.
+The browser obtains an access token from Supabase Auth and sends it to the
+backend. The local-first V1 backend is a Node.js/Hono service; it uses Prisma
+and PostgreSQL for application data. Supabase is used for authentication only.
 
 ```text
-Browser
-  -> dwmc-web (local Vite)
-  -> dwmc-api (local Node.js/Hono)
-  -> Prisma
-  -> PostgreSQL (local)
-
-Browser -> Supabase Auth -> access token -> dwmc-api JWT verification
+Browser -> Supabase Auth -> bearer token -> Hono API
+                                      -> verified identity -> user profile
+                                      -> domain service -> repository
+                                      -> Prisma -> PostgreSQL
 ```
 
-The server defaults to port `3000`, accepts a configurable `PORT`, and uses
-`APP_ORIGIN` for explicit local CORS. Health and readiness endpoints remain
-useful for local development and tests.
+`UserProfile.authUserId` links the verified Supabase identity to locally owned
+records. The backend never accepts a client-supplied profile ID as authority.
+Frontend route protection is not a substitute for backend authorization.
+Details of authentication and ownership controls are in [Security Model](security.md);
+domain concepts and invariants are in [Domain Model](domain.md).
 
-## Module Boundaries
+## Request lifecycle
 
-Each domain module under `src/modules/<name>/` owns its routes, schemas,
-services, and repositories. Routes handle HTTP and delegation; schemas validate
-inputs; services enforce business rules and ownership; repositories contain
-Prisma queries scoped to the resolved `UserProfile.id`.
+`src/server.ts` starts the Hono Node server on `PORT` (default `3000`) and
+binds to `0.0.0.0`. It closes the HTTP server and Prisma client on `SIGINT` and
+`SIGTERM`.
 
-## Identity and Ownership
+The application in `src/app.ts` applies the request body limit, secure
+response headers, configured-origin CORS, and request logging. It exposes
+public `GET /health` and `GET /ready` routes; readiness checks PostgreSQL
+connectivity. Resource routes are mounted under `/api/v1` and require auth.
+`APP_ORIGIN` is a single explicit CORS origin.
 
-Supabase identifies the authenticated user. Auth middleware verifies the access
-token, services resolve or create the local `UserProfile` by `authUserId`, and
-all business records reference that profile. Frontend route protection is not
-a substitute for backend authorization.
+The auth middleware verifies bearer tokens with
+`supabase.auth.getUser(token)` and stores the trusted identity in Hono context.
+Services resolve or initialize that identity's local profile before working
+with business records. The API's route inventory and response contract are in
+[API Design](api.md).
 
-Supabase Auth owns passwords, sign-in, sign-up, recovery, reset, sessions, and
-token issuance. The backend validates the bearer token with
-`supabase.auth.getUser(token)`, stores `{ id, email }` in the Hono context, and
-returns `401` for missing, malformed, invalid, or expired credentials. The
-backend never becomes the browser session store.
+## Module boundaries
 
-`UserProfile.authUserId` is unique and is the bridge from the verified Supabase
-identity to local records. `GET /api/v1/auth/me` synchronizes the profile.
-`GET /api/v1/profile` initializes the current profile when needed, while
-profile updates accept only editable name and currency fields. Email and
-identity fields remain owned by Supabase.
+Domain modules under `src/modules/<name>/` keep related routes, schemas,
+services, and repositories together. This repository does not use a separate
+controller layer.
 
-Authentication proves identity but does not grant access to another user's
-records. Every service and repository query is scoped to the resolved
-`UserProfile.id`; referenced accounts, categories, and sections must belong to
-that same profile.
+| Layer        | Responsibility                                                                          |
+| ------------ | --------------------------------------------------------------------------------------- |
+| Routes       | HTTP methods/paths, request parsing, authentication middleware, and service delegation. |
+| Schemas      | Zod validation for request bodies and query parameters.                                 |
+| Services     | Domain rules, ownership checks, transactional workflows, and response serialization.    |
+| Repositories | Prisma reads/writes; user-owned queries are scoped to the resolved profile.             |
+| Shared code  | Cross-cutting errors, HTTP envelopes, dates, money, logging, and validation helpers.    |
 
-## Money and Lifecycle
+Current modules are `auth`, `sections`, `categories`, `accounts`,
+`transactions`, `budget-sections`, `budgets`, `summary`, and `profile`.
 
-Persisted monetary values use Prisma Decimal. Derived balances and summaries are
-calculated in services and serialized at the response boundary. The server
-closes its HTTP and Prisma resources on shutdown signals.
+## Persistence and financial calculations
 
-## Current Modules
+Prisma models and PostgreSQL constraints are defined in
+[`prisma/schema.prisma`](../prisma/schema.prisma). The generated Prisma client
+is Git-ignored under `src/generated/prisma/`. Application and seed code share
+the Prisma Client factory, which uses the official PostgreSQL driver adapter.
+The application imports the generated client rather than generating a second
+client from `@prisma/client`.
 
-- `auth`: token middleware, profile synchronization, and `/auth/me`.
-- `sections` and `categories`: user-owned classification.
-- `accounts`: account CRUD and computed balances.
-- `transactions`: income, expense, transfer, and adjustment movements.
-- `budgets`: monthly category budgets.
-- `summary`: monthly totals and recent transactions.
+Financial calculations are authoritative in services. Persisted monetary
+values use PostgreSQL `Decimal(12,2)`; transaction changes and stored account
+balance effects run atomically. See [Account Balance Management](account-balances.md)
+and [Database](database.md).
 
-## Domain responsibilities
-
-- **Sections and categories:** user-owned two-level classification. Archiving a
-  section archives its child categories; archived records remain available only
-  where the API explicitly supports historical references.
-- **Accounts:** user-owned financial locations with an optional starting balance
-  and positive savings goal. Current balances are calculated rather than stored.
-- **Transactions:** income, expense, transfer, and adjustment movements.
-  Transfers use distinct source and destination accounts; adjustments are the
-  traceable reconciliation mechanism.
-- **Budgets:** monthly spending targets for one category, with uniqueness by
-  user, category, and month.
-- **Summary:** UTC-month activity totals and breakdowns, calculated from
-  non-archived transactions.
+The `effect` package is present transitively through Prisma configuration in
+the dependency graph, but application routes and services do not use Effect as
+an application framework. Its advisory and current release implications are
+documented in [Security Model](security.md).

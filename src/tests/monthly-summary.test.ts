@@ -13,7 +13,11 @@ vi.mock('../lib/supabase.js', () => ({
 
 vi.mock('../db/prisma.js', () => ({
     prisma: {
+        $transaction: vi.fn(),
         userProfile: { upsert: vi.fn() },
+        section: { upsert: vi.fn() },
+        category: { upsert: vi.fn() },
+        account: { findUnique: vi.fn(), findMany: vi.fn(), upsert: vi.fn() },
         transaction: { findMany: vi.fn() },
     },
 }))
@@ -30,6 +34,12 @@ const configureSupabaseMock = () => {
 }
 
 const configurePrismaMock = () => {
+    ;(prisma.$transaction as any).mockImplementation(async (operation: any) => operation(prisma))
+    ;(prisma.section.upsert as any).mockResolvedValue({ id: 'default-other' })
+    ;(prisma.category.upsert as any).mockResolvedValue({})
+    ;(prisma.account.findUnique as any).mockResolvedValue(null)
+    ;(prisma.account.findMany as any).mockResolvedValue([])
+    ;(prisma.account.upsert as any).mockResolvedValue({})
     ;(prisma.userProfile.upsert as any).mockImplementation(async ({ where, create }: any) => {
         const existing = profilesByAuthUserId.get(where.authUserId)
         if (existing) return clone(existing)
@@ -43,8 +53,6 @@ const configurePrismaMock = () => {
     })
     ;(prisma.transaction.findMany as any).mockImplementation(async ({ where, take }: any) => {
         let list = transactions.filter((t) => t.userProfileId === where.userProfileId)
-        if (where.isArchived !== undefined)
-            list = list.filter((t) => t.isArchived === where.isArchived)
         if (where.date) {
             const gte = where.date.gte
             const lt = where.date.lt
@@ -96,7 +104,6 @@ describe('Monthly Summary API', () => {
                 amount: 10,
                 date: '2026-05-31T23:59:59.999Z',
                 accountId: 'a1',
-                isArchived: false,
             },
             {
                 id: 'first',
@@ -105,7 +112,6 @@ describe('Monthly Summary API', () => {
                 amount: 20,
                 date: '2026-06-01T00:00:00.000Z',
                 accountId: 'a1',
-                isArchived: false,
             },
             {
                 id: 'last',
@@ -114,7 +120,6 @@ describe('Monthly Summary API', () => {
                 amount: 30,
                 date: '2026-06-30T23:59:59.999Z',
                 accountId: 'a1',
-                isArchived: false,
             },
             {
                 id: 'after',
@@ -123,7 +128,6 @@ describe('Monthly Summary API', () => {
                 amount: 40,
                 date: '2026-07-01T00:00:00.000Z',
                 accountId: 'a1',
-                isArchived: false,
             },
         )
 
@@ -146,7 +150,6 @@ describe('Monthly Summary API', () => {
                 amount: 25,
                 date: '2026-12-31T23:59:59.999Z',
                 accountId: 'a1',
-                isArchived: false,
             },
             {
                 id: 'january-first',
@@ -155,7 +158,6 @@ describe('Monthly Summary API', () => {
                 amount: 50,
                 date: '2027-01-01T00:00:00.000Z',
                 accountId: 'a1',
-                isArchived: false,
             },
         )
 
@@ -176,7 +178,6 @@ describe('Monthly Summary API', () => {
             amount: 29,
             date: '2028-02-29T23:59:59.999Z',
             accountId: 'a1',
-            isArchived: false,
         })
 
         const res = await app.request('/api/v1/summary/monthly?month=2028-02', {
@@ -196,7 +197,6 @@ describe('Monthly Summary API', () => {
             amount: 15,
             date: '2026-05-31T23:30:00-05:00',
             accountId: 'a1',
-            isArchived: false,
         })
 
         const mayResponse = await app.request('/api/v1/summary/monthly?month=2026-05', {
@@ -224,7 +224,6 @@ describe('Monthly Summary API', () => {
             date: iso,
             accountId: 'a1',
             categoryId: null,
-            isArchived: false,
             account: { id: 'a1', name: 'A', color: '#000', icon: 'i' },
         })
 
@@ -237,7 +236,44 @@ describe('Monthly Summary API', () => {
         expect(body.data.totals.transactionCount).toBe(1)
     })
 
-    it('Summary excludes archived transactions', async () => {
+    it('exposes default-account metadata in dashboard account summaries without leaking systemKey', async () => {
+        const iso = '2026-06-05T00:00:00.000Z'
+        transactions.push({
+            id: 'default-account-income',
+            userProfileId: 'profile-auth-user-1',
+            type: 'INCOME',
+            amount: 25,
+            date: iso,
+            accountId: 'default-account',
+            categoryId: null,
+            account: {
+                id: 'default-account',
+                name: 'Renamed default',
+                color: 'primary',
+                icon: 'wallet',
+                systemKey: 'DEFAULT',
+            },
+        })
+
+        const response = await app.request('/api/v1/summary/monthly?month=2026-06', {
+            headers: authHeader(TOKEN_USER_1),
+        })
+        const body = (await response.json()) as SuccessBody<any>
+
+        expect(body.data.accountBreakdown[0]).toMatchObject({
+            accountId: 'default-account',
+            name: 'Renamed default',
+            isSystem: true,
+        })
+        expect(body.data.recentTransactions[0].account).toMatchObject({
+            id: 'default-account',
+            name: 'Renamed default',
+            isSystem: true,
+        })
+        expect(body.data.recentTransactions[0].account).not.toHaveProperty('systemKey')
+    })
+
+    it('Summary includes all persisted transactions', async () => {
         const iso = '2026-06-05T00:00:00.000Z'
         transactions.push({
             id: 't1',
@@ -247,7 +283,6 @@ describe('Monthly Summary API', () => {
             date: iso,
             accountId: 'a1',
             categoryId: null,
-            isArchived: true,
         })
         transactions.push({
             id: 't2',
@@ -257,18 +292,17 @@ describe('Monthly Summary API', () => {
             date: iso,
             accountId: 'a1',
             categoryId: null,
-            isArchived: false,
         })
 
         const res = await app.request('/api/v1/summary/monthly?month=2026-06', {
             headers: authHeader(TOKEN_USER_1),
         })
         const body = (await res.json()) as SuccessBody<any>
-        expect(body.data.totals.transactionCount).toBe(1)
-        expect(body.data.totals.expenseTotal).toBe(20)
+        expect(body.data.totals.transactionCount).toBe(2)
+        expect(body.data.totals.expenseTotal).toBe(30)
     })
 
-    it('Calculates income, expense, adjustment, transfer and net totals correctly', async () => {
+    it('Calculates income, expense, transfer and net totals correctly', async () => {
         const iso = '2026-06-10T00:00:00.000Z'
         transactions.push({
             id: 'i1',
@@ -278,7 +312,6 @@ describe('Monthly Summary API', () => {
             date: iso,
             accountId: 'a1',
             categoryId: 'c1',
-            isArchived: false,
             category: {
                 id: 'c1',
                 name: 'Salary',
@@ -295,22 +328,12 @@ describe('Monthly Summary API', () => {
             date: iso,
             accountId: 'a1',
             categoryId: 'c2',
-            isArchived: false,
             category: {
                 id: 'c2',
                 name: 'Groceries',
                 icon: 'g',
                 section: { id: 'sec2', name: 'Food', color: '#0f0' },
             },
-        })
-        transactions.push({
-            id: 'a1',
-            userProfileId: 'profile-auth-user-1',
-            type: 'ADJUSTMENT',
-            amount: 50,
-            date: iso,
-            accountId: 'a1',
-            isArchived: false,
         })
         transactions.push({
             id: 't1',
@@ -320,7 +343,6 @@ describe('Monthly Summary API', () => {
             date: iso,
             fromAccountId: 'a1',
             toAccountId: 'a2',
-            isArchived: false,
             fromAccount: { id: 'a1', name: 'A1' },
             toAccount: { id: 'a2', name: 'A2' },
         })
@@ -331,10 +353,43 @@ describe('Monthly Summary API', () => {
         const body = (await res.json()) as SuccessBody<any>
         expect(body.data.totals.incomeTotal).toBe(500)
         expect(body.data.totals.expenseTotal).toBe(200)
-        expect(body.data.totals.adjustmentTotal).toBe(50)
         expect(body.data.totals.transferTotal).toBe(100)
-        expect(body.data.totals.netTotal).toBe(350) // 500 - 200 + 50
+        expect(body.data.totals.netTotal).toBe(300) // 500 - 200
         expect(body.data.recentTransactions.length).toBe(3)
+    })
+
+    it('includes Uncategorized in income and expense category breakdowns', async () => {
+        const iso = '2026-06-10T00:00:00.000Z'
+        transactions.push({
+            id: 'uncategorized-expense',
+            userProfileId: 'profile-auth-user-1',
+            type: 'EXPENSE',
+            amount: 25,
+            date: iso,
+            accountId: 'a1',
+            categoryId: 'default-uncategorized',
+            category: {
+                id: 'default-uncategorized',
+                name: 'Uncategorized',
+                icon: 'coins',
+                section: { id: 'other', name: 'Other', color: '#000' },
+            },
+        })
+
+        const response = await app.request('/api/v1/summary/monthly?month=2026-06', {
+            headers: authHeader(TOKEN_USER_1),
+        })
+        const body = (await response.json()) as SuccessBody<any>
+
+        expect(body.data.topExpenseCategories).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    categoryId: 'default-uncategorized',
+                    name: 'Uncategorized',
+                    total: 25,
+                }),
+            ]),
+        )
     })
 
     it('Top categories calculated and percentages avoid division by zero', async () => {
@@ -347,7 +402,6 @@ describe('Monthly Summary API', () => {
             date: iso,
             accountId: 'a1',
             categoryId: 'c1',
-            isArchived: false,
             category: {
                 id: 'c1',
                 name: 'Foo',
@@ -366,7 +420,7 @@ describe('Monthly Summary API', () => {
             expect(body.data.topExpenseCategories[0].percentage).toBe(0)
     })
 
-    it('keeps fractional expenses, negative adjustments, and transfers exact', async () => {
+    it('keeps fractional expenses and transfers exact', async () => {
         const iso = '2026-06-12T00:00:00.000Z'
         transactions.push(
             {
@@ -376,7 +430,6 @@ describe('Monthly Summary API', () => {
                 amount: '0.1',
                 date: iso,
                 accountId: 'a1',
-                isArchived: false,
             },
             {
                 id: 'fractional-expense-2',
@@ -385,16 +438,6 @@ describe('Monthly Summary API', () => {
                 amount: '0.2',
                 date: iso,
                 accountId: 'a1',
-                isArchived: false,
-            },
-            {
-                id: 'negative-adjustment',
-                userProfileId: 'profile-auth-user-1',
-                type: 'ADJUSTMENT',
-                amount: '-0.1',
-                date: iso,
-                accountId: 'a1',
-                isArchived: false,
             },
             {
                 id: 'fractional-transfer',
@@ -404,7 +447,6 @@ describe('Monthly Summary API', () => {
                 date: iso,
                 fromAccountId: 'a1',
                 toAccountId: 'a2',
-                isArchived: false,
             },
         )
 
@@ -414,9 +456,8 @@ describe('Monthly Summary API', () => {
         const body = (await res.json()) as SuccessBody<any>
 
         expect(body.data.totals.expenseTotal).toBe(0.3)
-        expect(body.data.totals.adjustmentTotal).toBe(-0.1)
         expect(body.data.totals.transferTotal).toBe(0.3)
-        expect(body.data.totals.netTotal).toBe(-0.4)
+        expect(body.data.totals.netTotal).toBe(-0.3)
     })
 
     it('Does not include another user transactions', async () => {
@@ -429,7 +470,6 @@ describe('Monthly Summary API', () => {
             date: iso,
             accountId: 'a1',
             categoryId: null,
-            isArchived: false,
         })
         transactions.push({
             id: 'u2',
@@ -439,7 +479,6 @@ describe('Monthly Summary API', () => {
             date: iso,
             accountId: 'a1',
             categoryId: null,
-            isArchived: false,
         })
 
         const res = await app.request('/api/v1/summary/monthly?month=2026-06', {

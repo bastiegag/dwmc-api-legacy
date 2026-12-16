@@ -1,14 +1,33 @@
-import { Prisma } from '@prisma/client'
+import { Prisma, type PrismaClient } from '../../generated/prisma/client.js'
 import { prisma } from '../../db/prisma.js'
+import { AppError } from '../../shared/errors/AppError.js'
+
+type CategoryQueryClient = PrismaClient | Prisma.TransactionClient
+
+export const findUncategorizedForUser = async (
+    userProfileId: string,
+    db: CategoryQueryClient = prisma,
+) => {
+    const category = await db.category.findFirst({
+        where: { userProfileId, systemKey: 'UNCATEGORIZED' },
+    })
+    if (!category) {
+        throw new AppError(
+            'INTERNAL_SERVER_ERROR',
+            'The default Uncategorized category is missing',
+            500,
+        )
+    }
+    return category
+}
 
 export const findManyByUserProfileId = async (
     userProfileId: string,
-    options: { includeArchived: boolean; sectionId?: string; cursor?: string; limit: number },
+    options: { sectionId?: string; cursor?: string; limit: number },
 ) => {
     const items = await prisma.category.findMany({
         where: {
             userProfileId,
-            ...(options.includeArchived ? {} : { isArchived: false }),
             ...(options.sectionId ? { sectionId: options.sectionId } : {}),
         },
         orderBy: { name: 'asc' },
@@ -22,8 +41,12 @@ export const findManyByUserProfileId = async (
     return { items: data, nextCursor: hasNextPage ? lastId : null }
 }
 
-export const findByIdForUser = async (id: string, userProfileId: string) => {
-    return prisma.category.findFirst({
+export const findByIdForUser = async (
+    id: string,
+    userProfileId: string,
+    db: CategoryQueryClient = prisma,
+) => {
+    return db.category.findFirst({
         where: { id, userProfileId },
     })
 }
@@ -60,18 +83,29 @@ export const updateForUser = async (
     }
 }
 
-export const archiveForUser = async (id: string, userProfileId: string) => {
-    try {
-        return await prisma.category.update({
-            where: { id, userProfileId },
-            data: { isArchived: true },
+export const deleteForUser = async (id: string, userProfileId: string) => {
+    return prisma.$transaction(async (tx) => {
+        const category = await tx.category.findFirst({ where: { id, userProfileId } })
+        if (!category) return null
+
+        const uncategorized = await findUncategorizedForUser(userProfileId, tx)
+
+        await tx.transaction.updateMany({
+            where: {
+                userProfileId,
+                categoryId: id,
+                type: { in: ['INCOME', 'EXPENSE'] },
+            },
+            data: { categoryId: uncategorized.id },
         })
-    } catch (e) {
-        if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2025') {
-            return null
-        }
-        throw e
-    }
+        await tx.transaction.updateMany({
+            where: { userProfileId, categoryId: id, type: 'TRANSFER' },
+            data: { categoryId: null },
+        })
+        await tx.budget.deleteMany({ where: { userProfileId, categoryId: id } })
+
+        return tx.category.delete({ where: { id, userProfileId } })
+    })
 }
 
 export const findDuplicateByNameInSection = async (

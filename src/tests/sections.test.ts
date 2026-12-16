@@ -30,19 +30,23 @@ vi.mock('../db/prisma.js', () => ({
             upsert: vi.fn(),
         },
         section: {
+            upsert: vi.fn(),
             findMany: vi.fn(),
             findFirst: vi.fn(),
             create: vi.fn(),
             update: vi.fn(),
             updateMany: vi.fn(),
+            delete: vi.fn(),
         },
         category: {
+            upsert: vi.fn(),
             findMany: vi.fn(),
             findFirst: vi.fn(),
             create: vi.fn(),
             update: vi.fn(),
             updateMany: vi.fn(),
         },
+        account: { findUnique: vi.fn(), findMany: vi.fn(), upsert: vi.fn() },
     },
 }))
 
@@ -63,7 +67,7 @@ type Section = {
     userProfileId: string
     name: string
     color: string
-    isArchived: boolean
+    systemKey: string | null
     createdAt: Date
     updatedAt: Date
 }
@@ -74,7 +78,7 @@ type Category = {
     sectionId: string
     name: string
     icon: string
-    isArchived: boolean
+    systemKey: string | null
     createdAt: Date
     updatedAt: Date
 }
@@ -85,9 +89,9 @@ const TOKEN_USER_2 = TEST_AUTH_USER_2.token
 const profilesByAuthUserId = new Map<string, Profile>()
 let sections: Section[] = []
 let categories: Category[] = []
+let defaultSection: Section
 let sectionCounter = 1
 let categoryCounter = 1
-let failSectionArchiveUpdate = false
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- Vitest/Prisma mock interop */
 const configureSupabaseMock = () => {
@@ -109,6 +113,11 @@ const configurePrismaMocks = () => {
             throw error
         }
     })
+    ;(prisma.section.upsert as any).mockResolvedValue({ id: 'default-other' })
+    ;(prisma.category.upsert as any).mockResolvedValue({})
+    ;(prisma.account.findUnique as any).mockResolvedValue(null)
+    ;(prisma.account.findMany as any).mockResolvedValue([])
+    ;(prisma.account.upsert as any).mockResolvedValue({})
     ;(prisma.userProfile.upsert as any).mockImplementation(
         async ({ where, update, create }: any) => {
             const existing = profilesByAuthUserId.get(where.authUserId)
@@ -141,10 +150,6 @@ const configurePrismaMocks = () => {
         async ({ where, include, orderBy, take, cursor, skip }: any) => {
             let result = sections.filter((section) => section.userProfileId === where.userProfileId)
 
-            if (where.isArchived !== undefined) {
-                result = result.filter((section) => section.isArchived === where.isArchived)
-            }
-
             if (orderBy?.name === 'asc') {
                 result = [...result].sort((a, b) => a.name.localeCompare(b.name))
             }
@@ -167,12 +172,6 @@ const configurePrismaMocks = () => {
             return clone(
                 result.map((section) => {
                     let nested = categories.filter((category) => category.sectionId === section.id)
-                    if (include.categories.where?.isArchived !== undefined) {
-                        nested = nested.filter(
-                            (category) =>
-                                category.isArchived === include.categories.where.isArchived,
-                        )
-                    }
                     if (include.categories.orderBy?.name === 'asc') {
                         nested = [...nested].sort((a, b) => a.name.localeCompare(b.name))
                     }
@@ -183,8 +182,17 @@ const configurePrismaMocks = () => {
         },
     )
     ;(prisma.section.findFirst as any).mockImplementation(async ({ where, include }: any) => {
+        if (where.systemKey === 'OTHER') {
+            return clone({ ...defaultSection, userProfileId: where.userProfileId })
+        }
+        if (where.id === 'default-other' && where.userProfileId === defaultSection.userProfileId) {
+            return clone(defaultSection)
+        }
         const result = sections.filter((section) => {
-            if (where.id && section.id !== where.id) {
+            if (where.id?.not && section.id === where.id.not) {
+                return false
+            }
+            if (where.id && !where.id.not && section.id !== where.id) {
                 return false
             }
             if (where.userProfileId && section.userProfileId !== where.userProfileId) {
@@ -208,12 +216,7 @@ const configurePrismaMocks = () => {
             return clone(found)
         }
 
-        let nested = categories.filter((category) => category.sectionId === found.id)
-        if (include.categories.where?.isArchived !== undefined) {
-            nested = nested.filter(
-                (category) => category.isArchived === include.categories.where.isArchived,
-            )
-        }
+        const nested = categories.filter((category) => category.sectionId === found.id)
 
         return clone({ ...found, categories: nested })
     })
@@ -224,7 +227,7 @@ const configurePrismaMocks = () => {
             userProfileId: data.userProfileId,
             name: data.name,
             color: data.color,
-            isArchived: false,
+            systemKey: null,
             createdAt: now,
             updatedAt: now,
         }
@@ -233,11 +236,15 @@ const configurePrismaMocks = () => {
         return clone(section)
     })
     ;(prisma.section.update as any).mockImplementation(async ({ where, data }: any) => {
-        if (data.isArchived === true && failSectionArchiveUpdate) {
-            failSectionArchiveUpdate = false
-            throw new Error('Section archive failed')
+        if (where.id === 'default-other' && where.userProfileId === defaultSection.userProfileId) {
+            defaultSection = {
+                ...defaultSection,
+                ...(data.name !== undefined ? { name: data.name } : {}),
+                ...(data.color !== undefined ? { color: data.color } : {}),
+                updatedAt: new Date(),
+            }
+            return clone(defaultSection)
         }
-
         const index = sections.findIndex((section) => section.id === where.id)
         if (index < 0) {
             throw new Error('Section not found')
@@ -248,51 +255,36 @@ const configurePrismaMocks = () => {
             ...current,
             ...(data.name !== undefined ? { name: data.name } : {}),
             ...(data.color !== undefined ? { color: data.color } : {}),
-            ...(data.isArchived !== undefined ? { isArchived: data.isArchived } : {}),
             updatedAt: new Date(),
         }
 
         sections[index] = next
         return clone(next)
     })
-    ;(prisma.section.updateMany as any).mockImplementation(async ({ where, data }: any) => {
-        let count = 0
-        sections = sections.map((section) => {
-            if (section.id !== where.id || section.userProfileId !== where.userProfileId) {
-                return section
-            }
-
-            count += 1
-            return {
-                ...section,
-                ...(data.name !== undefined ? { name: data.name } : {}),
-                ...(data.color !== undefined ? { color: data.color } : {}),
-                ...(data.isArchived !== undefined ? { isArchived: data.isArchived } : {}),
-                updatedAt: new Date(),
-            }
-        })
-
-        return { count }
+    ;(prisma.section.delete as any).mockImplementation(async ({ where }: any) => {
+        const index = sections.findIndex(
+            (section) => section.id === where.id && section.userProfileId === where.userProfileId,
+        )
+        if (index < 0) throw new Error('Section not found')
+        return clone(sections.splice(index, 1)[0])
     })
-    ;(prisma.category.updateMany as any).mockImplementation(async ({ where, data }: any) => {
-        let count = 0
-        categories = categories.map((category) => {
-            if (
-                category.sectionId !== where.sectionId ||
-                category.userProfileId !== where.userProfileId
-            ) {
-                return category
-            }
-
-            count += 1
-            return {
-                ...category,
-                ...(data.isArchived !== undefined ? { isArchived: data.isArchived } : {}),
-                updatedAt: new Date(),
-            }
-        })
-
-        return { count }
+    ;(prisma.category.update as any).mockImplementation(async ({ where, data }: any) => {
+        const index = categories.findIndex((category) => category.id === where.id)
+        if (index < 0) throw new Error('Category not found')
+        const next = { ...categories[index], ...data, updatedAt: new Date() }
+        categories[index] = next
+        return clone(next)
+    })
+    ;(prisma.category.findMany as any).mockImplementation(async ({ where, orderBy }: any) => {
+        let result = categories.filter(
+            (category) =>
+                category.userProfileId === where.userProfileId &&
+                (!where.sectionId || category.sectionId === where.sectionId),
+        )
+        if (orderBy?.name === 'asc') {
+            result = [...result].sort((a, b) => a.name.localeCompare(b.name))
+        }
+        return clone(result)
     })
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */
@@ -303,9 +295,17 @@ describe('Sections API', () => {
         profilesByAuthUserId.clear()
         sections = []
         categories = []
+        defaultSection = {
+            id: 'default-other',
+            userProfileId: 'profile-auth-user-1',
+            name: 'Other',
+            color: 'secondary',
+            systemKey: 'OTHER',
+            createdAt: new Date(),
+            updatedAt: new Date(),
+        }
         sectionCounter = 1
         categoryCounter = 1
-        failSectionArchiveUpdate = false
 
         configureSupabaseMock()
         configurePrismaMocks()
@@ -422,6 +422,49 @@ describe('Sections API', () => {
         expect(res.status).toBe(404)
     })
 
+    it('rejects cross-user section updates and deletes without changing state', async () => {
+        const createRes = await app.request('/api/v1/sections', {
+            method: 'POST',
+            headers: {
+                ...authHeader(TOKEN_USER_2),
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ name: 'Private section', color: '#3b82f6' }),
+        })
+        const created = (await createRes.json()) as SuccessBody<Section>
+        const before = sections.map((section) => ({ ...section }))
+
+        const update = await app.request(`/api/v1/sections/${created.data.id}`, {
+            method: 'PATCH',
+            headers: {
+                ...authHeader(TOKEN_USER_1),
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ name: 'Unauthorized rename', color: '#22c55e' }),
+        })
+        expect(update.status).toBe(404)
+        expect(((await update.json()) as ErrorBody).error.code).toBe('NOT_FOUND')
+
+        const deletion = await app.request(`/api/v1/sections/${created.data.id}`, {
+            method: 'DELETE',
+            headers: authHeader(TOKEN_USER_1),
+        })
+        expect(deletion.status).toBe(404)
+        expect(((await deletion.json()) as ErrorBody).error.code).toBe('NOT_FOUND')
+        expect(sections).toEqual(before)
+
+        const ownerRead = await app.request(`/api/v1/sections/${created.data.id}`, {
+            headers: authHeader(TOKEN_USER_2),
+        })
+        expect(ownerRead.status).toBe(200)
+        expect(((await ownerRead.json()) as SuccessBody<Section>).data).toMatchObject({
+            id: created.data.id,
+            userProfileId: 'profile-auth-user-2',
+            name: 'Private section',
+            color: '#3b82f6',
+        })
+    })
+
     it("PATCH /api/v1/sections/:id updates only the authenticated user's section", async () => {
         const createRes = await app.request('/api/v1/sections', {
             method: 'POST',
@@ -457,28 +500,86 @@ describe('Sections API', () => {
         expect(otherUserRes.status).toBe(404)
     })
 
-    it('DELETE /api/v1/sections/:id soft deletes a section', async () => {
-        const createRes = await app.request('/api/v1/sections', {
+    it('PATCH /api/v1/sections/:id updates the protected default without changing its identity', async () => {
+        await app.request('/api/v1/sections', {
             method: 'POST',
             headers: {
                 ...authHeader(TOKEN_USER_1),
                 'Content-Type': 'application/json',
             },
-            body: JSON.stringify({ name: 'Food', color: '#22c55e' }),
+            body: JSON.stringify({ name: 'Existing', color: '#3b82f6' }),
         })
-        const created = (await createRes.json()) as SuccessBody<Section>
 
-        const res = await app.request(`/api/v1/sections/${created.data.id}`, {
-            method: 'DELETE',
-            headers: authHeader(TOKEN_USER_1),
+        const res = await app.request('/api/v1/sections/default-other', {
+            method: 'PATCH',
+            headers: {
+                ...authHeader(TOKEN_USER_1),
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ name: 'General', color: '#22c55e' }),
         })
 
         expect(res.status).toBe(200)
-        const body = (await res.json()) as SuccessBody<Section>
-        expect(body.data.isArchived).toBe(true)
+        const body = (await res.json()) as SuccessBody<Section & { isSystem: boolean }>
+        expect(body.data).toMatchObject({
+            id: 'default-other',
+            name: 'General',
+            color: '#22c55e',
+            isSystem: true,
+        })
+
+        await app.request('/api/v1/sections', {
+            method: 'POST',
+            headers: {
+                ...authHeader(TOKEN_USER_1),
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ name: 'General', color: '#3b82f6' }),
+        })
+
+        const duplicate = await app.request('/api/v1/sections/default-other', {
+            method: 'PATCH',
+            headers: {
+                ...authHeader(TOKEN_USER_1),
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ name: 'General' }),
+        })
+        expect(duplicate.status).toBe(409)
+
+        const forbiddenMetadata = await app.request('/api/v1/sections/default-other', {
+            method: 'PATCH',
+            headers: {
+                ...authHeader(TOKEN_USER_1),
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+                id: 'other-id',
+                userProfileId: 'other-profile',
+                systemKey: 'OTHER',
+                isSystem: false,
+            }),
+        })
+        expect(forbiddenMetadata.status).toBe(422)
+
+        const otherUserRes = await app.request('/api/v1/sections/default-other', {
+            method: 'PATCH',
+            headers: {
+                ...authHeader(TOKEN_USER_2),
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ name: 'Not Allowed' }),
+        })
+        expect(otherUserRes.status).toBe(404)
+
+        const deletion = await app.request('/api/v1/sections/default-other', {
+            method: 'DELETE',
+            headers: authHeader(TOKEN_USER_1),
+        })
+        expect(deletion.status).toBe(409)
     })
 
-    it('DELETE /api/v1/sections/:id rolls back child category archival when section archival fails', async () => {
+    it('DELETE /api/v1/sections/:id permanently deletes and rehomes categories', async () => {
         const createRes = await app.request('/api/v1/sections', {
             method: 'POST',
             headers: {
@@ -489,81 +590,42 @@ describe('Sections API', () => {
         })
         const created = (await createRes.json()) as SuccessBody<Section>
         const profile = profilesByAuthUserId.get('auth-user-1')
-        if (!profile) {
-            throw new Error('Missing profile')
-        }
-
-        categories.push({
-            id: `category-${categoryCounter++}`,
-            userProfileId: profile.id,
-            sectionId: created.data.id,
-            name: 'Groceries',
-            icon: 'shopping-cart',
-            isArchived: false,
-            createdAt: new Date(),
-            updatedAt: new Date(),
-        })
-        failSectionArchiveUpdate = true
+        if (!profile) throw new Error('Missing profile')
+        categories.push(
+            {
+                id: 'existing-other-category',
+                userProfileId: profile.id,
+                sectionId: 'default-other',
+                name: 'Groceries',
+                icon: 'coins',
+                systemKey: null,
+                createdAt: new Date(),
+                updatedAt: new Date(),
+            },
+            {
+                id: `category-${categoryCounter++}`,
+                userProfileId: profile.id,
+                sectionId: created.data.id,
+                name: 'Groceries',
+                icon: 'shopping-cart',
+                systemKey: null,
+                createdAt: new Date(),
+                updatedAt: new Date(),
+            },
+        )
 
         const res = await app.request(`/api/v1/sections/${created.data.id}`, {
             method: 'DELETE',
             headers: authHeader(TOKEN_USER_1),
         })
 
-        expect(res.status).toBe(500)
-        expect(sections.find((section) => section.id === created.data.id)?.isArchived).toBe(false)
-        expect(
-            categories.find((category) => category.sectionId === created.data.id)?.isArchived,
-        ).toBe(false)
-    })
-
-    it('archived sections are excluded by default', async () => {
-        const createRes = await app.request('/api/v1/sections', {
-            method: 'POST',
-            headers: {
-                ...authHeader(TOKEN_USER_1),
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ name: 'Food', color: '#22c55e' }),
+        expect(res.status).toBe(200)
+        const moved = categories.find((category) => category.id !== 'existing-other-category')
+        expect(sections.some((section) => section.id === created.data.id)).toBe(false)
+        expect(moved).toMatchObject({
+            name: 'Groceries (2)',
+            sectionId: 'default-other',
         })
-        const created = (await createRes.json()) as SuccessBody<Section>
-
-        await app.request(`/api/v1/sections/${created.data.id}`, {
-            method: 'DELETE',
-            headers: authHeader(TOKEN_USER_1),
-        })
-
-        const res = await app.request('/api/v1/sections', {
-            headers: authHeader(TOKEN_USER_1),
-        })
-        const body = (await res.json()) as PaginatedBody<Section>
-
-        expect(body.data).toHaveLength(0)
-    })
-
-    it('includeArchived=true includes archived sections', async () => {
-        const createRes = await app.request('/api/v1/sections', {
-            method: 'POST',
-            headers: {
-                ...authHeader(TOKEN_USER_1),
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ name: 'Food', color: '#22c55e' }),
-        })
-        const created = (await createRes.json()) as SuccessBody<Section>
-
-        await app.request(`/api/v1/sections/${created.data.id}`, {
-            method: 'DELETE',
-            headers: authHeader(TOKEN_USER_1),
-        })
-
-        const res = await app.request('/api/v1/sections?includeArchived=true', {
-            headers: authHeader(TOKEN_USER_1),
-        })
-        const body = (await res.json()) as PaginatedBody<Section>
-
-        expect(body.data).toHaveLength(1)
-        expect(body.data[0]!.isArchived).toBe(true)
     })
 
     it('includeCategories=true includes categories', async () => {
@@ -588,7 +650,7 @@ describe('Sections API', () => {
             sectionId: created.data.id,
             name: 'Groceries',
             icon: 'shopping-cart',
-            isArchived: false,
+            systemKey: null,
             createdAt: new Date(),
             updatedAt: new Date(),
         })
@@ -602,51 +664,10 @@ describe('Sections API', () => {
         expect(body.data[0]!.categories[0]!.name).toBe('Groceries')
     })
 
-    it('archived categories are excluded by default when including categories', async () => {
-        const createRes = await app.request('/api/v1/sections', {
-            method: 'POST',
-            headers: {
-                ...authHeader(TOKEN_USER_1),
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ name: 'Food', color: '#22c55e' }),
-        })
-        const created = (await createRes.json()) as SuccessBody<Section>
-
-        const profile = profilesByAuthUserId.get('auth-user-1')
-        if (!profile) {
-            throw new Error('Missing profile')
-        }
-
-        categories.push(
-            {
-                id: `category-${categoryCounter++}`,
-                userProfileId: profile.id,
-                sectionId: created.data.id,
-                name: 'Groceries',
-                icon: 'shopping-cart',
-                isArchived: false,
-                createdAt: new Date(),
-                updatedAt: new Date(),
-            },
-            {
-                id: `category-${categoryCounter++}`,
-                userProfileId: profile.id,
-                sectionId: created.data.id,
-                name: 'Restaurants',
-                icon: 'utensils',
-                isArchived: true,
-                createdAt: new Date(),
-                updatedAt: new Date(),
-            },
-        )
-
-        const res = await app.request('/api/v1/sections?includeCategories=true', {
+    it('rejects the removed includeArchived query parameter', async () => {
+        const response = await app.request('/api/v1/sections?includeArchived=true', {
             headers: authHeader(TOKEN_USER_1),
         })
-        const body = (await res.json()) as PaginatedBody<Section & { categories: Category[] }>
-
-        expect(body.data[0]!.categories).toHaveLength(1)
-        expect(body.data[0]!.categories[0]!.name).toBe('Groceries')
+        expect(response.status).toBe(422)
     })
 })

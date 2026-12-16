@@ -1,22 +1,21 @@
-import { Prisma, type AccountType } from '@prisma/client'
+import { Prisma, type PrismaClient } from '../../generated/prisma/client.js'
 import { prisma } from '../../db/prisma.js'
 
-export const findManyByUserProfileId = async (
-    userProfileId: string,
-    options: { includeArchived: boolean; type?: AccountType },
-) => {
+type AccountQueryClient = PrismaClient | Prisma.TransactionClient
+
+export const findManyByUserProfileId = async (userProfileId: string) => {
     return prisma.account.findMany({
-        where: {
-            userProfileId,
-            ...(options.includeArchived ? {} : { isArchived: false }),
-            ...(options.type ? { type: options.type } : {}),
-        },
+        where: { userProfileId },
         orderBy: { name: 'asc' },
     })
 }
 
-export const findByIdForUser = async (id: string, userProfileId: string) => {
-    return prisma.account.findFirst({
+export const findByIdForUser = async (
+    id: string,
+    userProfileId: string,
+    db: AccountQueryClient = prisma,
+) => {
+    return db.account.findFirst({
         where: { id, userProfileId },
     })
 }
@@ -25,8 +24,7 @@ export const createForUser = async (
     userProfileId: string,
     data: {
         name: string
-        type: AccountType
-        startingBalance: number
+        currentBalance: number
         goal: number | null
         color: string
         icon: string
@@ -36,11 +34,25 @@ export const createForUser = async (
         data: {
             userProfileId,
             name: data.name,
-            type: data.type,
-            startingBalance: data.startingBalance,
+            currentBalance: data.currentBalance,
             goal: data.goal,
             color: data.color,
             icon: data.icon,
+        },
+    })
+}
+
+export const updateBalanceByCents = async (
+    id: string,
+    userProfileId: string,
+    cents: bigint,
+    db: AccountQueryClient = prisma,
+) => {
+    const amount = new Prisma.Decimal((cents < 0n ? -cents : cents).toString()).div(100)
+    return db.account.update({
+        where: { id, userProfileId },
+        data: {
+            currentBalance: cents < 0n ? { decrement: amount } : { increment: amount },
         },
     })
 }
@@ -49,9 +61,10 @@ export const updateForUser = async (
     id: string,
     userProfileId: string,
     data: Prisma.AccountUpdateInput,
+    db: AccountQueryClient = prisma,
 ) => {
     try {
-        return await prisma.account.update({
+        return await db.account.update({
             where: { id, userProfileId },
             data,
         })
@@ -63,11 +76,14 @@ export const updateForUser = async (
     }
 }
 
-export const archiveForUser = async (id: string, userProfileId: string) => {
+export const deleteForUser = async (
+    id: string,
+    userProfileId: string,
+    db: AccountQueryClient = prisma,
+) => {
     try {
-        return await prisma.account.update({
+        return await db.account.delete({
             where: { id, userProfileId },
-            data: { isArchived: true },
         })
     } catch (e) {
         if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2025') {
@@ -81,8 +97,9 @@ export const findDuplicateByName = async (
     userProfileId: string,
     name: string,
     excludeId?: string,
+    db: AccountQueryClient = prisma,
 ) => {
-    return prisma.account.findFirst({
+    return db.account.findFirst({
         where: {
             userProfileId,
             name,

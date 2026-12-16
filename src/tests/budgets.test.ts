@@ -3,7 +3,13 @@ import { describe, it, beforeEach, expect, vi } from 'vitest'
 import { app } from '../app.js'
 import { prisma } from '../db/prisma.js'
 import { supabase } from '../lib/supabase.js'
-import { TEST_AUTH_USER_1, authHeader, clone, createSupabaseGetUserMock } from './test-utils.js'
+import {
+    TEST_AUTH_USER_1,
+    TEST_AUTH_USER_2,
+    authHeader,
+    clone,
+    createSupabaseGetUserMock,
+} from './test-utils.js'
 
 vi.mock('../lib/supabase.js', () => ({
     supabase: { auth: { getUser: vi.fn() } },
@@ -11,19 +17,31 @@ vi.mock('../lib/supabase.js', () => ({
 
 vi.mock('../db/prisma.js', () => ({
     prisma: {
+        $transaction: vi.fn(),
         $queryRaw: vi.fn(),
         userProfile: { upsert: vi.fn() },
-        category: { findFirst: vi.fn() },
-        budget: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
+        section: { upsert: vi.fn() },
+        account: { findUnique: vi.fn(), findMany: vi.fn(), upsert: vi.fn() },
+        category: { upsert: vi.fn(), findFirst: vi.fn() },
+        budgetSection: { findFirst: vi.fn() },
+        budget: {
+            findMany: vi.fn(),
+            findFirst: vi.fn(),
+            create: vi.fn(),
+            update: vi.fn(),
+            delete: vi.fn(),
+        },
         transaction: { groupBy: vi.fn() },
     },
 }))
 
 const TOKEN_USER_1 = TEST_AUTH_USER_1.token
+const TOKEN_USER_2 = TEST_AUTH_USER_2.token
 
 const profilesByAuthUserId = new Map<string, any>()
 let categories: any[] = []
 let budgets: any[] = []
+let budgetSections: any[] = []
 let transactions: any[] = []
 let budgetCounter = 1
 
@@ -34,6 +52,12 @@ const configureSupabaseMock = () => {
 }
 
 const configurePrismaMocks = () => {
+    ;(prisma.$transaction as any).mockImplementation(async (operation: any) => operation(prisma))
+    ;(prisma.section.upsert as any).mockResolvedValue({ id: 'default-other' })
+    ;(prisma.category.upsert as any).mockResolvedValue({})
+    ;(prisma.account.findUnique as any).mockResolvedValue(null)
+    ;(prisma.account.findMany as any).mockResolvedValue([])
+    ;(prisma.account.upsert as any).mockResolvedValue({})
     ;(prisma.userProfile.upsert as any).mockImplementation(
         async ({ where, create, update }: any) => {
             const existing = profilesByAuthUserId.get(where.authUserId)
@@ -63,29 +87,35 @@ const configurePrismaMocks = () => {
                 null,
         )
     })
+    ;(prisma.budgetSection.findFirst as any).mockImplementation(async ({ where }: any) => {
+        return clone(
+            budgetSections.find(
+                (section) =>
+                    section.id === where.id && section.userProfileId === where.userProfileId,
+            ) ?? null,
+        )
+    })
+    const withRelations = (budget: any) => ({
+        ...budget,
+        category: categories.find((category) => category.id === budget.categoryId) ?? null,
+        budgetSection: budgetSections.find((section) => section.id === budget.budgetSectionId) ?? {
+            id: budget.budgetSectionId ?? 'bs1',
+            name: 'Plan',
+            month: budget.month,
+        },
+    })
     ;(prisma.budget.findMany as any).mockImplementation(async ({ where }: any) => {
         let result = budgets.filter((b) => b.userProfileId === where.userProfileId)
         if (where.month) result = result.filter((b) => b.month === where.month)
         if (where.categoryId) result = result.filter((b) => b.categoryId === where.categoryId)
-        if (where.isArchived !== undefined)
-            result = result.filter((b) => b.isArchived === where.isArchived)
-        return clone(
-            result.map((b) => ({
-                ...b,
-                category: categories.find((c) => c.id === b.categoryId) ?? null,
-            })),
-        )
+        return clone(result.map(withRelations))
     })
     ;(prisma.budget.findFirst as any).mockImplementation(async ({ where }: any) => {
         if (where.id && where.userProfileId) {
             const b = budgets.find(
                 (x) => x.id === where.id && x.userProfileId === where.userProfileId,
             )
-            return clone(
-                b
-                    ? { ...b, category: categories.find((c) => c.id === b.categoryId) ?? null }
-                    : null,
-            )
+            return clone(b ? withRelations(b) : null)
         }
         const b = budgets.find(
             (x) =>
@@ -99,7 +129,7 @@ const configurePrismaMocks = () => {
         const id = `budget-${budgetCounter++}`
         const b = { id, ...data, createdAt: new Date(), updatedAt: new Date() }
         budgets.push(b)
-        return clone({ ...b, category: categories.find((c) => c.id === b.categoryId) ?? null })
+        return clone(withRelations(b))
     })
     ;(prisma.budget.update as any).mockImplementation(async ({ where, data }: any) => {
         const idx = budgets.findIndex(
@@ -109,15 +139,17 @@ const configurePrismaMocks = () => {
         const current = budgets[idx]
         const next = { ...current, ...(data as any), updatedAt: new Date() }
         budgets[idx] = next
-        return clone({
-            ...next,
-            category: categories.find((c) => c.id === next.categoryId) ?? null,
-        })
+        return clone(withRelations(next))
+    })
+    ;(prisma.budget.delete as any).mockImplementation(async ({ where }: any) => {
+        const index = budgets.findIndex(
+            (budget) => budget.id === where.id && budget.userProfileId === where.userProfileId,
+        )
+        if (index < 0) throw new Error('Not found')
+        return clone(withRelations(budgets.splice(index, 1)[0]))
     })
     ;(prisma.transaction.groupBy as any).mockImplementation(async ({ where }: any) => {
-        let list = transactions.filter(
-            (t) => t.userProfileId === where.userProfileId && !t.isArchived,
-        )
+        let list = transactions.filter((t) => t.userProfileId === where.userProfileId)
         if (where.type) list = list.filter((t) => t.type === where.type)
         if (where.date) {
             const gte = where.date.gte
@@ -147,6 +179,14 @@ describe('Budgets API', () => {
         profilesByAuthUserId.clear()
         categories = []
         budgets = []
+        budgetSections = [
+            {
+                id: 'bs1',
+                userProfileId: 'profile-auth-user-1',
+                name: 'Plan',
+                month: '2026-06',
+            },
+        ]
         transactions = []
         budgetCounter = 1
 
@@ -181,7 +221,12 @@ describe('Budgets API', () => {
         const res = await app.request('http://localhost/api/v1/budgets', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...authHeader(TOKEN_USER_1) },
-            body: JSON.stringify({ categoryId: 'c1', month: '06-2026', amount: 100 }),
+            body: JSON.stringify({
+                categoryId: 'c1',
+                budgetSectionId: 'bs1',
+                month: '06-2026',
+                amount: 100,
+            }),
         })
         expect(res.status).toBe(422)
     })
@@ -190,7 +235,12 @@ describe('Budgets API', () => {
         const res = await app.request('http://localhost/api/v1/budgets', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...authHeader(TOKEN_USER_1) },
-            body: JSON.stringify({ categoryId: 'c1', month: '2026-13', amount: 100 }),
+            body: JSON.stringify({
+                categoryId: 'c1',
+                budgetSectionId: 'bs1',
+                month: '2026-13',
+                amount: 100,
+            }),
         })
         expect(res.status).toBe(422)
     })
@@ -199,45 +249,119 @@ describe('Budgets API', () => {
         const res = await app.request('http://localhost/api/v1/budgets', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...authHeader(TOKEN_USER_1) },
-            body: JSON.stringify({ categoryId: 'c1', month: '2026-06', amount: -10 }),
+            body: JSON.stringify({
+                categoryId: 'c1',
+                budgetSectionId: 'bs1',
+                month: '2026-06',
+                amount: -10,
+            }),
         })
         expect(res.status).toBe(422)
     })
 
-    it('Creating a budget validates category ownership', async () => {
-        const res = await app.request('http://localhost/api/v1/budgets', {
+    it('Creating a budget requires a budget section from the same user and month', async () => {
+        categories.push({
+            id: 'cat-owned',
+            userProfileId: 'profile-auth-user-1',
+            name: 'Groceries',
+            icon: 'i',
+            sectionId: 'category-section',
+            section: { id: 'category-section', name: 'Original category section', color: '#000' },
+        })
+        budgetSections.push(
+            {
+                id: 'bs-other-month',
+                userProfileId: 'profile-auth-user-1',
+                name: 'Other month',
+                month: '2026-07',
+            },
+            {
+                id: 'bs-other-user',
+                userProfileId: 'profile-auth-user-2',
+                name: 'Other user',
+                month: '2026-06',
+            },
+        )
+
+        const crossMonth = await app.request('http://localhost/api/v1/budgets', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...authHeader(TOKEN_USER_1) },
-            body: JSON.stringify({ categoryId: 'nonexistent', month: '2026-06', amount: 100 }),
+            body: JSON.stringify({
+                categoryId: 'cat-owned',
+                budgetSectionId: 'bs-other-month',
+                month: '2026-06',
+                amount: 100,
+            }),
         })
-        expect(res.status).toBe(404)
+        expect(crossMonth.status).toBe(422)
+
+        const crossUser = await app.request('http://localhost/api/v1/budgets', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...authHeader(TOKEN_USER_1) },
+            body: JSON.stringify({
+                categoryId: 'cat-owned',
+                budgetSectionId: 'bs-other-user',
+                month: '2026-06',
+                amount: 100,
+            }),
+        })
+        expect(crossUser.status).toBe(404)
     })
 
-    it('Creating a budget rejects an archived category', async () => {
+    it('Creating a budget preserves original category section metadata', async () => {
         categories.push({
-            id: 'archived-category',
+            id: 'cat-owned',
             userProfileId: 'profile-auth-user-1',
-            name: 'Archived',
-            icon: 'i',
-            sectionId: 's1',
-            isArchived: true,
-            section: { id: 's1', name: 'One', color: '#111' },
+            name: 'Groceries',
+            icon: 'cart',
+            sectionId: 'category-section',
+            section: { id: 'category-section', name: 'Original category section', color: '#000' },
         })
 
         const res = await app.request('http://localhost/api/v1/budgets', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...authHeader(TOKEN_USER_1) },
             body: JSON.stringify({
-                categoryId: 'archived-category',
+                categoryId: 'cat-owned',
+                budgetSectionId: 'bs1',
                 month: '2026-06',
                 amount: 100,
             }),
         })
 
-        expect(res.status).toBe(422)
+        expect(res.status).toBe(201)
+        const body = (await res.json()) as any
+        expect(body.data).toMatchObject({
+            budgetSectionId: 'bs1',
+            budgetSection: { id: 'bs1', name: 'Plan', month: '2026-06' },
+            category: {
+                id: 'cat-owned',
+                section: { id: 'category-section', name: 'Original category section' },
+            },
+        })
+    })
+
+    it('Creating a budget validates category ownership', async () => {
+        const res = await app.request('http://localhost/api/v1/budgets', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...authHeader(TOKEN_USER_1) },
+            body: JSON.stringify({
+                categoryId: 'nonexistent',
+                budgetSectionId: 'bs1',
+                month: '2026-06',
+                amount: 100,
+            }),
+        })
+        expect(res.status).toBe(404)
     })
 
     it('Creating a duplicate budget for the same category and month returns 409', async () => {
+        budgetSections.push({
+            id: 'bs2',
+            userProfileId: 'profile-auth-user-1',
+            name: 'Another plan',
+            month: '2026-06',
+        })
         categories.push({
             id: 'cat1',
             userProfileId: 'profile-auth-user-1',
@@ -252,7 +376,6 @@ describe('Budgets API', () => {
             categoryId: 'cat1',
             month: '2026-06',
             amount: 200,
-            isArchived: false,
             createdAt: new Date(),
             updatedAt: new Date(),
         })
@@ -260,7 +383,12 @@ describe('Budgets API', () => {
         const res = await app.request('http://localhost/api/v1/budgets', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...authHeader(TOKEN_USER_1) },
-            body: JSON.stringify({ categoryId: 'cat1', month: '2026-06', amount: 100 }),
+            body: JSON.stringify({
+                categoryId: 'cat1',
+                budgetSectionId: 'bs2',
+                month: '2026-06',
+                amount: 100,
+            }),
         })
         expect(res.status).toBe(409)
     })
@@ -288,7 +416,6 @@ describe('Budgets API', () => {
             categoryId: 'catA',
             month: '2026-06',
             amount: 100,
-            isArchived: false,
             createdAt: new Date(),
             updatedAt: new Date(),
         })
@@ -298,7 +425,6 @@ describe('Budgets API', () => {
             categoryId: 'catB',
             month: '2026-06',
             amount: 300,
-            isArchived: false,
             createdAt: new Date(),
             updatedAt: new Date(),
         })
@@ -329,7 +455,6 @@ describe('Budgets API', () => {
             categoryId: 'c2',
             month,
             amount: 50,
-            isArchived: false,
             createdAt: new Date(),
             updatedAt: new Date(),
         })
@@ -357,7 +482,6 @@ describe('Budgets API', () => {
             categoryId: 'c3',
             month: '2026-06',
             amount: 75,
-            isArchived: false,
             createdAt: new Date(),
             updatedAt: new Date(),
         })
@@ -372,7 +496,7 @@ describe('Budgets API', () => {
         expect(body.data[0].category.id).toBe('c3')
     })
 
-    it('Listing budgets excludes archived budgets by default and includeArchived=true includes them', async () => {
+    it('Listing budgets includes stored budgets and rejects the removed includeArchived filter', async () => {
         categories.push({
             id: 'c4',
             userProfileId: 'profile-auth-user-1',
@@ -387,7 +511,6 @@ describe('Budgets API', () => {
             categoryId: 'c4',
             month: '2026-06',
             amount: 10,
-            isArchived: true,
             createdAt: new Date(),
             updatedAt: new Date(),
         })
@@ -397,35 +520,84 @@ describe('Budgets API', () => {
         })
         expect(res1.status).toBe(200)
         const body1 = (await res1.json()) as any
-        expect(body1.data.find((b: any) => b.id === 'b4')).toBeUndefined()
+        expect(body1.data.find((b: any) => b.id === 'b4')).toBeDefined()
 
         const res2 = await app.request(
             'http://localhost/api/v1/budgets?month=2026-06&includeArchived=true',
             { headers: authHeader(TOKEN_USER_1) },
         )
-        expect(res2.status).toBe(200)
-        const body2 = (await res2.json()) as any
-        expect(body2.data.find((b: any) => b.id === 'b4')).toBeDefined()
+        expect(res2.status).toBe(422)
     })
 
     it("GET /api/v1/budgets/:id returns 404 for another user's budget", async () => {
+        categories.push({
+            id: 'cX',
+            userProfileId: 'profile-auth-user-2',
+            name: 'Private category',
+            icon: 'lock',
+            sectionId: 'sX',
+            section: { id: 'sX', name: 'Private section', color: '#222' },
+        })
+        budgetSections.push({
+            id: 'bs-user-2',
+            userProfileId: 'profile-auth-user-2',
+            name: 'Private plan',
+            month: '2026-06',
+        })
         budgets.push({
             id: 'bX',
             userProfileId: 'profile-auth-user-2',
             categoryId: 'cX',
+            budgetSectionId: 'bs-user-2',
             month: '2026-06',
             amount: 20,
-            isArchived: false,
             createdAt: new Date(),
             updatedAt: new Date(),
         })
+        const before = budgets.map((budget) => ({ ...budget }))
+
         const res = await app.request('http://localhost/api/v1/budgets/bX', {
             headers: authHeader(TOKEN_USER_1),
         })
         expect(res.status).toBe(404)
+
+        const update = await app.request('http://localhost/api/v1/budgets/bX', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', ...authHeader(TOKEN_USER_1) },
+            body: JSON.stringify({ amount: 99, budgetSectionId: 'bs1' }),
+        })
+        expect(update.status).toBe(404)
+        expect(await update.json()).toMatchObject({ error: { code: 'NOT_FOUND' } })
+
+        const deletion = await app.request('http://localhost/api/v1/budgets/bX', {
+            method: 'DELETE',
+            headers: authHeader(TOKEN_USER_1),
+        })
+        expect(deletion.status).toBe(404)
+        expect(await deletion.json()).toMatchObject({ error: { code: 'NOT_FOUND' } })
+        expect(budgets).toEqual(before)
+
+        const ownerRead = await app.request('http://localhost/api/v1/budgets/bX', {
+            headers: authHeader(TOKEN_USER_2),
+        })
+        expect(ownerRead.status).toBe(200)
+        expect(await ownerRead.json()).toMatchObject({
+            data: {
+                id: 'bX',
+                amount: 20,
+                budgetSectionId: 'bs-user-2',
+                category: { id: 'cX' },
+            },
+        })
     })
 
     it('PATCH /api/v1/budgets/:id updates only the authenticated user budget', async () => {
+        budgetSections.push({
+            id: 'bs2',
+            userProfileId: 'profile-auth-user-1',
+            name: 'Another plan',
+            month: '2026-06',
+        })
         categories.push({
             id: 'c5',
             userProfileId: 'profile-auth-user-1',
@@ -440,7 +612,6 @@ describe('Budgets API', () => {
             categoryId: 'c5',
             month: '2026-06',
             amount: 100,
-            isArchived: false,
             createdAt: new Date(),
             updatedAt: new Date(),
         })
@@ -448,11 +619,19 @@ describe('Budgets API', () => {
         const res = await app.request('http://localhost/api/v1/budgets/b5', {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json', ...authHeader(TOKEN_USER_1) },
-            body: JSON.stringify({ amount: 150 }),
+            body: JSON.stringify({
+                amount: 150,
+                budgetSectionId: 'bs2',
+            }),
         })
         expect(res.status).toBe(200)
         const body = (await res.json()) as any
-        expect(body.data.amount).toBe(150)
+        expect(body.data).toMatchObject({
+            amount: 150,
+            month: '2026-06',
+            budgetSectionId: 'bs2',
+            budgetSection: { id: 'bs2', name: 'Another plan', month: '2026-06' },
+        })
     })
 
     it('PATCH validates category ownership when changing categoryId', async () => {
@@ -476,12 +655,19 @@ describe('Budgets API', () => {
             id: 'b6',
             userProfileId: 'profile-auth-user-1',
             categoryId: 'c6',
+            budgetSectionId: 'bs1',
             month: '2026-06',
             amount: 50,
-            isArchived: false,
             createdAt: new Date(),
             updatedAt: new Date(),
         })
+        budgetSections.push({
+            id: 'bs-foreign',
+            userProfileId: 'profile-auth-user-2',
+            name: 'Foreign plan',
+            month: '2026-06',
+        })
+        const before = { ...budgets[0] }
 
         const res = await app.request('http://localhost/api/v1/budgets/b6', {
             method: 'PATCH',
@@ -489,9 +675,43 @@ describe('Budgets API', () => {
             body: JSON.stringify({ categoryId: 'c7' }),
         })
         expect(res.status).toBe(404)
+        expect(budgets[0]).toEqual(before)
+
+        const foreignSectionUpdate = await app.request('http://localhost/api/v1/budgets/b6', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', ...authHeader(TOKEN_USER_1) },
+            body: JSON.stringify({ budgetSectionId: 'bs-foreign' }),
+        })
+        expect(foreignSectionUpdate.status).toBe(404)
+        expect(await foreignSectionUpdate.json()).toMatchObject({
+            error: { code: 'NOT_FOUND' },
+        })
+        expect(budgets[0]).toEqual(before)
     })
 
-    it('PATCH prevents duplicate budget when changing categoryId or month', async () => {
+    it('PATCH rejects attempts to change a budget month', async () => {
+        budgets.push({
+            id: 'fixed-month',
+            userProfileId: 'profile-auth-user-1',
+            categoryId: 'category-fixed-month',
+            budgetSectionId: 'bs1',
+            month: '2026-06',
+            amount: 20,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+        })
+
+        const res = await app.request('http://localhost/api/v1/budgets/fixed-month', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', ...authHeader(TOKEN_USER_1) },
+            body: JSON.stringify({ month: '2026-07', amount: 25 }),
+        })
+
+        expect(res.status).toBe(422)
+        expect(budgets[0]?.month).toBe('2026-06')
+    })
+
+    it('PATCH prevents duplicate categories across sections and ignores month changes', async () => {
         categories.push({
             id: 'c8',
             userProfileId: 'profile-auth-user-1',
@@ -506,7 +726,6 @@ describe('Budgets API', () => {
             categoryId: 'c8',
             month: '2026-06',
             amount: 20,
-            isArchived: false,
             createdAt: new Date(),
             updatedAt: new Date(),
         })
@@ -514,9 +733,8 @@ describe('Budgets API', () => {
             id: 'b8',
             userProfileId: 'profile-auth-user-1',
             categoryId: 'c9',
-            month: '2026-07',
+            month: '2026-06',
             amount: 30,
-            isArchived: false,
             createdAt: new Date(),
             updatedAt: new Date(),
         })
@@ -524,12 +742,15 @@ describe('Budgets API', () => {
         const res = await app.request('http://localhost/api/v1/budgets/b8', {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json', ...authHeader(TOKEN_USER_1) },
-            body: JSON.stringify({ categoryId: 'c8', month: '2026-06' }),
+            body: JSON.stringify({
+                categoryId: 'c8',
+                budgetSectionId: 'bs1',
+            }),
         })
         expect(res.status).toBe(409)
     })
 
-    it('DELETE /api/v1/budgets/:id soft deletes by setting isArchived to true', async () => {
+    it('DELETE /api/v1/budgets/:id permanently deletes the budget', async () => {
         categories.push({
             id: 'c10',
             userProfileId: 'profile-auth-user-1',
@@ -544,7 +765,6 @@ describe('Budgets API', () => {
             categoryId: 'c10',
             month: '2026-06',
             amount: 200,
-            isArchived: false,
             createdAt: new Date(),
             updatedAt: new Date(),
         })
@@ -555,10 +775,19 @@ describe('Budgets API', () => {
         })
         expect(res.status).toBe(200)
         const body = (await res.json()) as any
-        expect(body.data.isArchived).toBe(true)
+        expect(body.data.id).toBe('b9')
+        expect(budgets.some((budget) => budget.id === 'b9')).toBe(false)
+        expect(
+            (
+                await app.request('http://localhost/api/v1/budgets/b9', {
+                    method: 'DELETE',
+                    headers: authHeader(TOKEN_USER_1),
+                })
+            ).status,
+        ).toBe(404)
     })
 
-    it('spent is calculated from EXPENSE transactions only and excludes archived/other-user/other-types', async () => {
+    it('spent is calculated from EXPENSE transactions only and excludes other-user/other-types', async () => {
         categories.push({
             id: 'cat-exp',
             userProfileId: 'profile-auth-user-1',
@@ -573,7 +802,6 @@ describe('Budgets API', () => {
             categoryId: 'cat-exp',
             month: '2026-06',
             amount: 500,
-            isArchived: false,
             createdAt: new Date(),
             updatedAt: new Date(),
         })
@@ -585,7 +813,6 @@ describe('Budgets API', () => {
             type: 'EXPENSE',
             amount: 100,
             date: new Date(Date.UTC(2026, 5, 5)).toISOString(),
-            isArchived: false,
         })
         transactions.push({
             id: 't2',
@@ -594,7 +821,6 @@ describe('Budgets API', () => {
             type: 'EXPENSE',
             amount: 150,
             date: new Date(Date.UTC(2026, 5, 10)).toISOString(),
-            isArchived: false,
         })
         transactions.push({
             id: 't3',
@@ -603,16 +829,6 @@ describe('Budgets API', () => {
             type: 'EXPENSE',
             amount: 50,
             date: new Date(Date.UTC(2026, 5, 20)).toISOString(),
-            isArchived: false,
-        })
-        transactions.push({
-            id: 't4',
-            userProfileId: 'profile-auth-user-1',
-            categoryId: 'cat-exp',
-            type: 'EXPENSE',
-            amount: 999,
-            date: new Date(Date.UTC(2026, 5, 21)).toISOString(),
-            isArchived: true,
         })
         transactions.push({
             id: 't5',
@@ -621,7 +837,6 @@ describe('Budgets API', () => {
             type: 'EXPENSE',
             amount: 200,
             date: new Date(Date.UTC(2026, 5, 15)).toISOString(),
-            isArchived: false,
         })
         transactions.push({
             id: 't6',
@@ -630,7 +845,6 @@ describe('Budgets API', () => {
             type: 'INCOME',
             amount: 1000,
             date: new Date(Date.UTC(2026, 5, 12)).toISOString(),
-            isArchived: false,
         })
         transactions.push({
             id: 't7',
@@ -639,18 +853,7 @@ describe('Budgets API', () => {
             type: 'TRANSFER',
             amount: 100,
             date: new Date(Date.UTC(2026, 5, 13)).toISOString(),
-            isArchived: false,
         })
-        transactions.push({
-            id: 't8',
-            userProfileId: 'profile-auth-user-1',
-            categoryId: 'cat-exp',
-            type: 'ADJUSTMENT',
-            amount: 20,
-            date: new Date(Date.UTC(2026, 5, 14)).toISOString(),
-            isArchived: false,
-        })
-
         const res = await app.request('http://localhost/api/v1/budgets?month=2026-06', {
             headers: authHeader(TOKEN_USER_1),
         })
@@ -678,7 +881,6 @@ describe('Budgets API', () => {
             categoryId: 'cat-zero',
             month: '2026-06',
             amount: 0,
-            isArchived: false,
             createdAt: new Date(),
             updatedAt: new Date(),
         })
@@ -690,7 +892,6 @@ describe('Budgets API', () => {
             type: 'EXPENSE',
             amount: 10,
             date: new Date(Date.UTC(2026, 5, 2)).toISOString(),
-            isArchived: false,
         })
 
         const res = await app.request('http://localhost/api/v1/budgets?month=2026-06', {
@@ -719,7 +920,6 @@ describe('Budgets API', () => {
             categoryId: 'cat-fractional',
             month: '2026-06',
             amount: 1,
-            isArchived: false,
             createdAt: new Date(),
             updatedAt: new Date(),
         })
@@ -731,7 +931,6 @@ describe('Budgets API', () => {
                 type: 'EXPENSE',
                 amount: '0.1',
                 date: new Date(Date.UTC(2026, 5, 2)).toISOString(),
-                isArchived: false,
             },
             {
                 id: 'tf2',
@@ -740,7 +939,6 @@ describe('Budgets API', () => {
                 type: 'EXPENSE',
                 amount: '0.2',
                 date: new Date(Date.UTC(2026, 5, 3)).toISOString(),
-                isArchived: false,
             },
         )
 

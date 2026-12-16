@@ -1,5 +1,5 @@
 import type { AuthUser } from '../../types/app.js'
-import { Prisma, type Prisma as PrismaTypes } from '@prisma/client'
+import { Prisma, type Prisma as PrismaTypes } from '../../generated/prisma/client.js'
 import { AppError } from '../../shared/errors/AppError.js'
 import { getOrCreateUserProfile } from '../auth/auth.service.js'
 import { fromCents, toCents } from '../../shared/money/decimal.js'
@@ -9,9 +9,10 @@ import {
     findByIdForUser,
     createForUser,
     updateForUser,
-    archiveForUser,
+    deleteForUser,
     findDuplicateByCategoryAndMonth,
     findExpenseTotalsByCategoryForMonth,
+    findBudgetSectionByIdForUser,
 } from './budget.repository.js'
 import { findByIdForUser as findCategoryByIdForUser } from '../categories/category.repository.js'
 import type { CreateBudgetInput, UpdateBudgetInput, GetBudgetsQueryInput } from './budget.schema.js'
@@ -32,6 +33,7 @@ type BudgetWithCategory = PrismaTypes.BudgetGetPayload<{
                 section: { select: { id: true; name: true; color: true } }
             }
         }
+        budgetSection: { select: { id: true; name: true; month: true } }
     }
 }>
 
@@ -48,13 +50,14 @@ const serializeBudgetRecord = (budget: BudgetWithCategory, spentCents = 0n, coun
     return {
         id: budget.id,
         month: budget.month,
+        budgetSectionId: budget.budgetSectionId,
+        budgetSection: budget.budgetSection,
         amount: fromCents(amountCents),
         spent: fromCents(spentCents),
         remaining: fromCents(remainingCents),
         progress,
         isOverBudget: spentCents > amountCents,
         transactionCount: count,
-        isArchived: budget.isArchived as boolean,
         createdAt: toIso(budget.createdAt),
         updatedAt: toIso(budget.updatedAt),
         category: budget.category ?? null,
@@ -63,6 +66,14 @@ const serializeBudgetRecord = (budget: BudgetWithCategory, spentCents = 0n, coun
 
 const isUniqueConstraintError = (error: unknown) => {
     return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002'
+}
+
+const isForeignKeyConstraintError = (error: unknown) => {
+    return (
+        (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003') ||
+        (error instanceof Prisma.PrismaClientUnknownRequestError &&
+            error.message.includes('Budget_budgetSectionId_userProfileId_month_fkey'))
+    )
 }
 
 const toIso = (d: unknown) => {
@@ -89,7 +100,6 @@ export const listBudgets = async (authUser: AuthUser, query: GetBudgetsQueryInpu
     const budgets = await findManyByUserProfileId(profile.id, {
         month,
         categoryId: query.categoryId,
-        includeArchived: Boolean(query.includeArchived),
     })
 
     const { startIso, nextIso } = getUtcMonthRange(month)
@@ -116,10 +126,15 @@ export const createBudget = async (authUser: AuthUser, input: CreateBudgetInput)
 
     const cat = await findCategoryByIdForUser(input.categoryId, profile.id)
     if (!cat) throw new AppError('NOT_FOUND', 'Category not found', 404)
-    if (cat.isArchived) {
+
+    const budgetSection = await findBudgetSectionByIdForUser(input.budgetSectionId, profile.id)
+    if (!budgetSection) {
+        throw new AppError('NOT_FOUND', 'Budget section not found', 404)
+    }
+    if (budgetSection.month !== input.month) {
         throw new AppError(
             'VALIDATION_ERROR',
-            'Archived categories cannot receive new budgets.',
+            'Budget section must belong to the same month as the budget.',
             422,
         )
     }
@@ -132,6 +147,7 @@ export const createBudget = async (authUser: AuthUser, input: CreateBudgetInput)
     try {
         created = await createForUser(profile.id, {
             categoryId: input.categoryId,
+            budgetSectionId: input.budgetSectionId,
             month: input.month,
             amount: input.amount,
         } as PrismaTypes.BudgetUncheckedCreateInput)
@@ -140,6 +156,13 @@ export const createBudget = async (authUser: AuthUser, input: CreateBudgetInput)
             throw new AppError(
                 'CONFLICT',
                 'A budget already exists for this category and month.',
+                409,
+            )
+        }
+        if (isForeignKeyConstraintError(error)) {
+            throw new AppError(
+                'CONFLICT',
+                'A referenced budget resource is no longer available.',
                 409,
             )
         }
@@ -185,22 +208,32 @@ export const updateBudget = async (authUser: AuthUser, id: string, input: Update
     if (!existing) throw new AppError('NOT_FOUND', 'Budget not found', 404)
 
     const newCategoryId = input.categoryId ?? existing.categoryId
-    const newMonth = input.month ?? existing.month
-
     if (input.categoryId) {
         const cat = await findCategoryByIdForUser(input.categoryId, profile.id)
         if (!cat) throw new AppError('NOT_FOUND', 'Category not found', 404)
-        if (cat.isArchived && input.categoryId !== existing.categoryId) {
+    }
+
+    if (input.budgetSectionId) {
+        const budgetSection = await findBudgetSectionByIdForUser(input.budgetSectionId, profile.id)
+        if (!budgetSection) {
+            throw new AppError('NOT_FOUND', 'Budget section not found', 404)
+        }
+        if (budgetSection.month !== existing.month) {
             throw new AppError(
                 'VALIDATION_ERROR',
-                'Archived categories cannot receive new budgets.',
+                'Budget section must belong to the same month as the budget.',
                 422,
             )
         }
     }
 
-    if (newCategoryId !== existing.categoryId || newMonth !== existing.month) {
-        const dup = await findDuplicateByCategoryAndMonth(profile.id, newCategoryId, newMonth, id)
+    if (newCategoryId !== existing.categoryId) {
+        const dup = await findDuplicateByCategoryAndMonth(
+            profile.id,
+            newCategoryId,
+            existing.month,
+            id,
+        )
         if (dup)
             throw new AppError(
                 'CONFLICT',
@@ -217,6 +250,13 @@ export const updateBudget = async (authUser: AuthUser, id: string, input: Update
             throw new AppError(
                 'CONFLICT',
                 'A budget already exists for this category and month.',
+                409,
+            )
+        }
+        if (isForeignKeyConstraintError(error)) {
+            throw new AppError(
+                'CONFLICT',
+                'A referenced budget resource is no longer available.',
                 409,
             )
         }
@@ -237,23 +277,25 @@ export const updateBudget = async (authUser: AuthUser, id: string, input: Update
     return serializeBudgetRecord(updated, spentCents, count)
 }
 
-export const archiveBudget = async (authUser: AuthUser, id: string) => {
+export const deleteBudget = async (authUser: AuthUser, id: string) => {
     const profile = await getOrCreateUserProfile(authUser)
 
-    const archived = await archiveForUser(id, profile.id)
-    if (!archived) throw new AppError('NOT_FOUND', 'Budget not found', 404)
+    const existing = await findByIdForUser(id, profile.id)
+    if (!existing) throw new AppError('NOT_FOUND', 'Budget not found', 404)
+    const deleted = await deleteForUser(id, profile.id)
+    if (!deleted) throw new AppError('NOT_FOUND', 'Budget not found', 404)
 
-    const { startIso, nextIso } = getUtcMonthRange(archived.month)
+    const { startIso, nextIso } = getUtcMonthRange(deleted.month)
     const aggs = (await findExpenseTotalsByCategoryForMonth(
         profile.id,
         startIso,
         nextIso,
     )) as ExpenseAgg[]
-    const found = aggs.find((a) => a.categoryId === archived.categoryId)
+    const found = aggs.find((a) => a.categoryId === deleted.categoryId)
     const spentCents = found ? toCents(found._sum.amount ?? 0) : 0n
     const count = found ? found._count.id : 0
 
-    return serializeBudgetRecord(archived, spentCents, count)
+    return serializeBudgetRecord(deleted, spentCents, count)
 }
 
 export default {}

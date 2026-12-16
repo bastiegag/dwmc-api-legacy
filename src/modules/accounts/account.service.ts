@@ -1,69 +1,42 @@
-import type { Account } from '@prisma/client'
+import type { Account } from '../../generated/prisma/client.js'
 import type { AuthUser } from '../../types/app.js'
 import { AppError } from '../../shared/errors/AppError.js'
+import { toCents } from '../../shared/money/decimal.js'
 import { getOrCreateUserProfile } from '../auth/auth.service.js'
 import {
-    archiveForUser,
     createForUser,
+    deleteForUser,
     findByIdForUser,
     findDuplicateByName,
     findManyByUserProfileId,
     updateForUser,
 } from './account.repository.js'
-import { calculateAccountBalance, calculateAccountBalances } from './account-balance.service.js'
-import type {
-    CreateAccountInput,
-    GetAccountsQueryInput,
-    UpdateAccountInput,
-} from './account.schema.js'
+import {
+    lockAccountsForBalanceMutation,
+    lockTransactionsReferencingAccount,
+    runAccountBalanceTransaction,
+} from './account-balance.repository.js'
+import type { CreateAccountInput, UpdateAccountInput } from './account.schema.js'
 
-/**
- * Converts Prisma Decimal fields to numbers and adds the computed `currentBalance` field.
- */
 const serializeAccount = (account: Account) => {
-    const startingBalance = Number(account.startingBalance)
+    const { systemKey, ...publicAccount } = account
     return {
-        ...account,
-        startingBalance,
+        ...publicAccount,
+        currentBalance: Number(account.currentBalance),
         goal: account.goal !== null ? Number(account.goal) : null,
-        currentBalance: startingBalance,
+        isSystem: systemKey !== null,
     }
 }
 
-const validateGoal = (type: Account['type'], goal: number | null | undefined) => {
-    if (goal !== null && goal !== undefined && type !== 'SAVINGS') {
-        throw new AppError(
-            'VALIDATION_ERROR',
-            'Goals are only supported for savings accounts.',
-            422,
-        )
-    }
-}
-
-export const listAccounts = async (authUser: AuthUser, query: GetAccountsQueryInput) => {
+export const listAccounts = async (authUser: AuthUser) => {
     const profile = await getOrCreateUserProfile(authUser)
-    const accounts = await findManyByUserProfileId(profile.id, {
-        includeArchived: query.includeArchived,
-        type: query.type,
-    })
-    const balances = await calculateAccountBalances(
-        profile.id,
-        accounts.map((account) => ({
-            id: account.id,
-            startingBalance: Number(account.startingBalance),
-        })),
-    )
+    const accounts = await findManyByUserProfileId(profile.id)
 
-    return accounts.map((account) => ({
-        ...serializeAccount(account),
-        currentBalance: balances.get(account.id) ?? Number(account.startingBalance),
-    }))
+    return accounts.map(serializeAccount)
 }
 
 export const createAccount = async (authUser: AuthUser, input: CreateAccountInput) => {
     const profile = await getOrCreateUserProfile(authUser)
-    const type = input.type ?? 'CHECKING'
-    validateGoal(type, input.goal)
 
     const duplicate = await findDuplicateByName(profile.id, input.name)
     if (duplicate) {
@@ -72,19 +45,13 @@ export const createAccount = async (authUser: AuthUser, input: CreateAccountInpu
 
     const account = await createForUser(profile.id, {
         name: input.name,
-        type,
-        startingBalance: input.startingBalance ?? 0,
+        currentBalance: input.currentBalance ?? 0,
         goal: input.goal ?? null,
         color: input.color,
         icon: input.icon,
     })
 
-    const currentBalance = await calculateAccountBalance(
-        profile.id,
-        account.id,
-        Number(account.startingBalance),
-    )
-    return { ...serializeAccount(account), currentBalance }
+    return serializeAccount(account)
 }
 
 export const getAccountById = async (authUser: AuthUser, id: string) => {
@@ -95,77 +62,77 @@ export const getAccountById = async (authUser: AuthUser, id: string) => {
         throw new AppError('NOT_FOUND', 'Account not found', 404)
     }
 
-    const currentBalance = await calculateAccountBalance(
-        profile.id,
-        account.id,
-        Number(account.startingBalance),
-    )
-    return { ...serializeAccount(account), currentBalance }
+    return serializeAccount(account)
 }
 
 export const updateAccount = async (authUser: AuthUser, id: string, input: UpdateAccountInput) => {
     const profile = await getOrCreateUserProfile(authUser)
 
-    const existing = await findByIdForUser(id, profile.id)
-    if (!existing) {
-        throw new AppError('NOT_FOUND', 'Account not found', 404)
-    }
-
-    if (input.name) {
-        const duplicate = await findDuplicateByName(profile.id, input.name, id)
-        if (duplicate) {
-            throw new AppError('CONFLICT', 'Account name already exists', 409)
+    return runAccountBalanceTransaction(async (tx) => {
+        await lockAccountsForBalanceMutation(tx, profile.id, [id])
+        const existing = await findByIdForUser(id, profile.id, tx)
+        if (!existing) {
+            throw new AppError('NOT_FOUND', 'Account not found', 404)
         }
-    }
 
-    const resultingType = input.type ?? existing.type
-    const resultingGoal =
-        input.goal !== undefined
-            ? input.goal
-            : existing.goal !== null
-              ? Number(existing.goal)
-              : null
-    validateGoal(resultingType, resultingGoal)
+        if (input.name) {
+            const duplicate = await findDuplicateByName(profile.id, input.name, id, tx)
+            if (duplicate) {
+                throw new AppError('CONFLICT', 'Account name already exists', 409)
+            }
+        }
 
-    const updated = await updateForUser(id, profile.id, {
-        ...(input.name !== undefined ? { name: input.name } : {}),
-        ...(input.type !== undefined ? { type: input.type } : {}),
-        ...(input.startingBalance !== undefined ? { startingBalance: input.startingBalance } : {}),
-        ...(input.goal !== undefined ? { goal: input.goal } : {}),
-        ...(input.color !== undefined ? { color: input.color } : {}),
-        ...(input.icon !== undefined ? { icon: input.icon } : {}),
-        ...(input.isArchived !== undefined ? { isArchived: input.isArchived } : {}),
+        const updated = await updateForUser(
+            id,
+            profile.id,
+            {
+                ...(input.name !== undefined ? { name: input.name } : {}),
+                ...(input.currentBalance !== undefined
+                    ? { currentBalance: input.currentBalance }
+                    : {}),
+                ...(input.goal !== undefined ? { goal: input.goal } : {}),
+                ...(input.color !== undefined ? { color: input.color } : {}),
+                ...(input.icon !== undefined ? { icon: input.icon } : {}),
+            },
+            tx,
+        )
+
+        if (!updated) {
+            throw new AppError('NOT_FOUND', 'Account not found', 404)
+        }
+
+        return serializeAccount(updated)
     })
-
-    if (!updated) {
-        throw new AppError('NOT_FOUND', 'Account not found', 404)
-    }
-
-    const currentBalance = await calculateAccountBalance(
-        profile.id,
-        updated.id,
-        Number(updated.startingBalance),
-    )
-    return { ...serializeAccount(updated), currentBalance }
 }
 
-export const archiveAccount = async (authUser: AuthUser, id: string) => {
+export const deleteAccount = async (authUser: AuthUser, id: string) => {
     const profile = await getOrCreateUserProfile(authUser)
 
-    const existing = await findByIdForUser(id, profile.id)
-    if (!existing) {
-        throw new AppError('NOT_FOUND', 'Account not found', 404)
-    }
+    return runAccountBalanceTransaction(async (tx) => {
+        const initial = await findByIdForUser(id, profile.id, tx)
+        if (!initial) {
+            throw new AppError('NOT_FOUND', 'Account not found', 404)
+        }
 
-    const archived = await archiveForUser(id, profile.id)
-    if (!archived) {
-        throw new AppError('NOT_FOUND', 'Account not found', 404)
-    }
+        await lockTransactionsReferencingAccount(tx, profile.id, id)
+        await lockAccountsForBalanceMutation(tx, profile.id, [id])
 
-    const currentBalance = await calculateAccountBalance(
-        profile.id,
-        archived.id,
-        Number(archived.startingBalance),
-    )
-    return { ...serializeAccount(archived), currentBalance }
+        const existing = await findByIdForUser(id, profile.id, tx)
+        if (!existing) {
+            throw new AppError('NOT_FOUND', 'Account not found', 404)
+        }
+        if (existing.systemKey === 'DEFAULT') {
+            throw new AppError('CONFLICT', 'The default account cannot be deleted.', 409)
+        }
+        if (toCents(existing.currentBalance) !== 0n) {
+            throw new AppError('CONFLICT', 'Only accounts with a zero balance can be deleted', 409)
+        }
+
+        const deleted = await deleteForUser(id, profile.id, tx)
+        if (!deleted) {
+            throw new AppError('NOT_FOUND', 'Account not found', 404)
+        }
+
+        return serializeAccount(deleted)
+    })
 }
