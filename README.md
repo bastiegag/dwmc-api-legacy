@@ -1,5 +1,12 @@
 # Dude, Where's My Cash? API
 
+![TypeScript](https://img.shields.io/badge/TypeScript-5.9.3-3178C6?logo=typescript&logoColor=white)
+![Hono](https://img.shields.io/badge/Hono-4.13.16-E36002?logo=hono&logoColor=white)
+![Prisma](https://img.shields.io/badge/Prisma-7.10.1-2D3748?logo=prisma&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Database-4169E1?logo=postgresql&logoColor=white)
+![Supabase](https://img.shields.io/badge/Supabase-2.118.0-3FCF8E?logo=supabase&logoColor=white)
+![Vitest](https://img.shields.io/badge/Vitest-5.1.0-6E9F18?logo=vitest&logoColor=white)
+
 `dwmc-api` is the local Hono/TypeScript backend for DWMC, a personal budgeting application. It validates Supabase Auth access tokens, enforces ownership, and persists domain data with Prisma in local PostgreSQL.
 
 > **Status:** Local-first V1 backend. This repository does not configure a
