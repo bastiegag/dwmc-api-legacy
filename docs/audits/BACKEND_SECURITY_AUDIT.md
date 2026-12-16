@@ -12,12 +12,20 @@
 
 No confirmed exploitable application-code vulnerabilities or cross-user access paths were identified in the audited revision. Route-level authentication and profile-scoped repository operations are consistently applied in the reviewed features. Relationship ownership is checked in application code. The absence of database row-level security (RLS) and some same-owner foreign-key constraints is a defense-in-depth limitation, not a confirmed vulnerability.
 
-There are two distinct dependency advisories in the current dependency tree:
+The initial audit found two distinct dependency advisories, recorded below as
+of 2026-12-15. The semver advisory was remediated on 2026-12-16; the Effect
+advisory remains:
 
 - **High:** Effect ReDoS, `GHSA-7589-6fvf-x4pw` / `CVE-2026-121707`. Effect 3.20.0 is present in the production dependency graph through Prisma. The audited application does not use the affected Effect schema-decoding functionality, but the installed dependency and actual deployment packaging require a release decision. Existing issue [#60](https://github.com/bastiegag/dwmc-api/issues/60) is open and tracks this risk; its closure must not be treated as evidence of remediation.
 - **Moderate:** semver ReDoS, `GHSA-rfgr-cjwv-66j6` / `CVE-2026-137201`. semver 7.8.5 is in the development dependency tree and is absent from the production-only audit.
 
-Both `npm audit` commands therefore exit 1. `npm run validate`, `npm run test:coverage`, and `npm run test:integration` pass. The application has no confirmed code-level release blocker, but **production readiness is not established**: the repository has no production deployment configuration, database role definition, or remote migration process.
+At the initial audit, both `npm audit` commands exited 1. After the semver
+remediation below, the full and production-only audits still exit 1 for the
+remaining Effect advisory. `npm run validate`, `npm run test:coverage`, and
+`npm run test:integration` pass. The application has no confirmed code-level
+release blocker, but **production readiness is not established**: the
+repository has no production deployment configuration, database role
+definition, or remote migration process.
 
 ## Architecture and security boundaries
 
@@ -101,7 +109,38 @@ Versions and audit results below were checked on 2026-12-15 using the lockfile-i
 - **Installed version:** `semver@7.8.5`, used under development dependencies via `@commitlint` and `typescript-eslint`.
 - **Advisory:** [GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6), [CVE-2026-137201](https://nvd.nist.gov/vuln/detail/CVE-2026-137201). GitHub rates it **Moderate** (CVSS 3.1, local attack vector, availability impact); `npm audit` also reports **Moderate**. The affected 7.x range is `>=7.0.0 <7.8.6`; patched 7.x is `7.8.6`.
 - **Production exposure:** `npm audit --omit=dev` and `npm ls --omit=dev` do not include semver, so this advisory is development-tooling exposure rather than a production dependency finding in the current install configuration.
-- **Fix status:** npm reports a non-breaking fix available. No update was applied.
+- **Initial audit status (2026-12-15):** npm reported a non-breaking fix
+  available; no update had yet been applied.
+
+#### Remediation update — 2026-12-16
+
+- **Original resolved version:** `semver@7.8.5`.
+- **Updated resolved version:** `semver@7.8.6`, the patched release.
+- **Dependency paths:** one shared installation is used by
+  `@commitlint/is-ignored@21.2.3` (range `^7.6.0`) and
+  `@typescript-eslint/typescript-estree@8.75.0` (range `^7.7.3`). Both
+  constraints accept 7.8.6. The paths remain development-only; package
+  manifests and direct dependency declarations were unchanged.
+- **Remediation:** `npm update semver --package-lock-only` updated only the
+  semver version, tarball URL, and integrity in `package-lock.json`. No
+  overrides, forced audit fixes, or broad upgrades were used.
+- **Before:** `npm audit` reported four affected package records: three High
+  Effect records and one Moderate semver record. `npm audit --omit=dev`
+  reported three High Effect records; semver was absent.
+- **After:** `npm audit` and `npm audit --omit=dev` each report only the three
+  High package records for the Effect advisory. GHSA-rfgr-cjwv-66j6 is no
+  longer reported; no new advisories were introduced. Both commands still
+  exit 1 because Effect remains.
+- **Validation:** `npm ci` passed. `npm run validate` passed with 172 tests;
+  `npm run test:coverage` passed with 172 tests (88.76% statements, 69.80%
+  branches, 92.07% functions, 90.86% lines); and the guarded
+  `npm run test:integration` passed with 23 tests on `dwmc_api_test`. The
+  report formatting check and `git diff --check` passed.
+- **Remaining advisory:** Effect `3.20.0` remains in the production dependency
+  graph via Prisma. Existing issue [#60](https://github.com/bastiegag/dwmc-api/issues/60)
+  remains open; this remediation does not address it. Issue
+  [#64](https://github.com/bastiegag/dwmc-api/issues/64) tracks the semver
+  remediation and has not been automatically closed.
 
 ## Logging and privacy assessment
 
@@ -122,7 +161,10 @@ The integration command was run with the documented local test database target `
 | `npm audit --omit=dev`     | **FINDINGS, exit 1** | 3 High package records for the single Effect advisory; semver is omitted.                                               |
 | `git diff --check`         | **PASS, exit 0**     | No whitespace errors in the audit report change.                                                                        |
 
-Coverage artifacts and generated Prisma/build files are ignored outputs and were not committed. No dependency, lockfile, application, or schema changes were made.
+Coverage artifacts and generated Prisma/build files are ignored outputs and
+were not committed. At the initial audit, no dependency, lockfile, application,
+or schema changes were made; the later semver lockfile-only change is recorded
+above.
 
 ## Production deployment requirements
 
@@ -141,7 +183,10 @@ The repository is documented as local-first and has no production hosting, produ
 1. **P1 — Continue existing issue #60:** determine actual production runtime exposure for Effect, track the upstream aligned Prisma 7 fix, run audits and validation after a compatible change, and document risk acceptance if unresolved at release. Do not infer remediation from issue closure.
 2. **P1 — Production deployment security:** create a narrowly scoped follow-up issue for deployment readiness covering TLS/origin, network isolation, runtime/migration database roles, forward migrations, rate limiting, backups/restores, logging, and incident response.
 3. **P2 — Cross-user mutation regression tests:** create a narrowly scoped follow-up issue for explicit HTTP-boundary attempts by user B to update/delete user A's accounts and transactions and to mutate resources using user A's related IDs. Keep this as coverage hardening; the audit found no corresponding bypass.
-4. **P2 — semver advisory:** update the development dependency chain to a patched semver version when the owning dependency permits it, then re-run both npm audits. This is not a current production-only finding.
+4. **P2 — semver advisory:** update the development dependency chain to a
+   patched semver version when the owning dependency permits it, then re-run
+   both npm audits. This recommendation was completed with the compatible
+   lockfile-only update documented above; it was not a production-only finding.
 5. **Defense in depth:** consider same-owner database constraints or RLS only with an explicit design and migration plan; absence of RLS alone is not a confirmed vulnerability.
 
 No issues other than the existing #60 are created or reopened by this report.
@@ -157,6 +202,14 @@ No issues other than the existing #60 are created or reopened by this report.
 
 **Application-code security:** no confirmed exploitable vulnerability or confirmed code-level release blocker identified in the audited revision.
 
-**Audit and local validation:** complete; all requested code/test gates passed, while both dependency audits report unresolved advisories.
+**Audit and local validation:** complete. The initial audit reported two
+dependency advisories; the semver development advisory has since been
+remediated. The Effect advisory remains, and both dependency audit commands
+continue to report it.
 
-**Production release:** **NOT READY for production approval based on this audit alone.** Resolve or formally accept the Effect advisory for the actual deployment footprint and verify every production deployment requirement above. The semver advisory is development-only in the current dependency graph. Cross-user mutation tests are recommended coverage work, not a confirmed vulnerability.
+**Production release:** **NOT READY for production approval based on this
+audit alone.** Resolve or formally accept the Effect advisory for the actual
+deployment footprint and verify every production deployment requirement
+above. The semver advisory was development-only and has been remediated.
+Cross-user mutation tests are recommended coverage work, not a confirmed
+vulnerability.
