@@ -139,8 +139,9 @@ Versions and audit results below were checked on 2026-12-15 using the lockfile-i
 - **Remaining advisory:** Effect `3.20.0` remains in the production dependency
   graph via Prisma. Existing issue [#60](https://github.com/bastiegag/dwmc-api/issues/60)
   remains open; this remediation does not address it. Issue
-  [#64](https://github.com/bastiegag/dwmc-api/issues/64) tracks the semver
-  remediation and has not been automatically closed.
+  [#64](https://github.com/bastiegag/dwmc-api/issues/64) is now closed. Its
+  status is not evidence of remediation; the technical evidence is the
+  installed `semver@7.8.6` and the recorded audit output above.
 
 ## Logging and privacy assessment
 

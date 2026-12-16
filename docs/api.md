@@ -4,6 +4,11 @@
 
 The API is served from the backend origin. Resource routes use `/api/v1`. `GET /health` and `GET /ready` are public. All other current routes require a Supabase access token in `Authorization: Bearer <token>`.
 
+This file is the maintained HTTP contract; the repository does not expose a
+generated OpenAPI or Swagger endpoint. Domain concepts are summarized in
+[Domain Model](domain.md), and implementation boundaries are in
+[Architecture](architecture.md).
+
 ## Response Envelopes
 
 Ordinary success:
@@ -34,7 +39,8 @@ Errors:
 
 Requests are limited to 1 MiB at the application boundary and receive standard
 security response headers. The API emits an `X-Request-ID` response header and
-includes the same request ID in structured request logs.
+includes the same request ID in structured request logs. Oversized request
+bodies return `413`.
 
 ## Endpoint Inventory
 
@@ -163,10 +169,11 @@ Budgets accept `month` and `categoryId`. Summary accepts `month` and `recentLimi
 
 Dates serialize as ISO strings. Month values use `YYYY-MM` and are calculated with UTC start-of-month and next-month boundaries. Prisma Decimal values are serialized to JSON numbers. DELETE operations permanently remove records; there are no archive fields or include-archived filters.
 
-For frontend consumption patterns, see `dwmc-web/docs/api.md` in the sibling
-repository. Authentication and authorization responsibilities are documented in
-[Architecture](architecture.md). When changing a contract, inspect that client
-before merging the backend change.
+For frontend consumption patterns, see the
+[frontend API documentation](https://github.com/bastiegag/dwmc-web/blob/main/docs/api.md).
+Authentication and authorization responsibilities are documented in
+[Security Model](security.md). When changing a contract, inspect the frontend
+client before merging the backend change.
 
 ## Financial and authorization boundaries
 
@@ -175,6 +182,10 @@ inputs are finite, limited to PostgreSQL `Decimal(12,2)`, and restricted to
 two decimal places before persistence. Account balances and summaries use
 integer-cent arithmetic. Persisted transactions contribute to balances,
 summaries, and budget expense totals until permanently deleted.
+
+See [Domain Model](domain.md) for the conceptual relationships and
+[Database](database.md) for which integrity rules are enforced by PostgreSQL
+versus application services.
 
 Authenticated resource queries are scoped by the local `UserProfile.id`
 resolved from the verified Supabase user. Services validate ownership of every

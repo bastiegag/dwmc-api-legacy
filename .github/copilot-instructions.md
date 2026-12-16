@@ -2,27 +2,40 @@
 
 ## Project Overview
 
-`dwmc-api` is the Hono/TypeScript backend for Dude, Where's My Cash?. It owns persistence, authorization, validation, financial calculations, and the `/api/v1` contract. The sibling `../dwmc-web` repository consumes this API; cross-repository changes must be coordinated.
+`dwmc-api` is the Hono/TypeScript backend for Dude, Where's My Cash?. It owns persistence, authorization, validation, financial calculations, and the `/api/v1` contract. The companion [dwmc-web](https://github.com/bastiegag/dwmc-web) repository
+consumes this API; cross-repository changes must be coordinated.
 
 ## Documentation Hierarchy
 
 Consult documentation in this order before making design decisions:
 
-1. [Developer Playbook](../../dwmc-web/docs/dev-playbook.md) for shared development principles and feature workflow.
-2. [Engineering Audit Playbook](../../dwmc-web/docs/engineering-audit-playbook.md) for review scope, severity, and closure criteria.
-3. [Backend Architecture](../docs/architecture.md) and [frontend architecture](../../dwmc-web/docs/architecture.md) for responsibilities and boundaries.
-4. [API design](../docs/api.md), [database](../docs/database.md), and [architecture](../docs/architecture.md) for contracts and business rules.
-5. ADRs, when present, for decisions that constrain the implementation.
-6. The relevant [README](../README.md) and package scripts for setup, commands, and repository orientation.
+1. [Development](../docs/development.md) for local workflow and feature guidance.
+2. [Architecture](../docs/architecture.md) and [Domain Model](../docs/domain.md)
+   for responsibilities and business concepts.
+3. [API Design](../docs/api.md), [Database](../docs/database.md), and
+   [Security Model](../docs/security.md) for contracts, persistence, and
+   authorization boundaries.
+4. [Testing](../docs/testing.md) and [Releasing](../docs/RELEASING.md) when
+   changes affect those areas.
+5. ADRs, when present, for decisions that constrain implementation.
+6. [README](../README.md) and package scripts for setup and repository
+   orientation.
 
-Also consult [backend testing](../docs/testing.md), [frontend testing](../../dwmc-web/docs/testing.md), and [releasing](../docs/RELEASING.md) or [frontend releasing](../../dwmc-web/docs/RELEASING.md) when the change affects those areas. The roadmap is context, not a specification: do not implement planned work without confirmed scope.
+For cross-repository work, also consult the relevant
+[frontend architecture](https://github.com/bastiegag/dwmc-web/blob/main/docs/architecture.md),
+[frontend API guidance](https://github.com/bastiegag/dwmc-web/blob/main/docs/api.md),
+and [frontend testing guidance](https://github.com/bastiegag/dwmc-web/blob/main/docs/testing.md).
+The roadmap is context, not a specification: do not implement planned work
+without confirmed scope.
 
 ## Database Migration Safety
 
 - Use `prisma migrate dev`, `prisma db push`, and `prisma migrate reset` only for local development.
 - Always commit the Prisma migration together with the matching `schema.prisma` change.
 - GitHub Actions validates code only; migrations are created and applied locally.
-- `DATABASE_URL` is local PostgreSQL configuration; never hardcode or print credentials.
+- Use only explicitly identified local/test database URLs for local workflows;
+  never hardcode or print credentials. Production database changes require a
+  reviewed deployment and migration plan.
 
 ## Development Expectations
 
@@ -51,11 +64,22 @@ Preserve backend ownership and authorization boundaries. Keep financial calculat
 
 ## Feature Development
 
-For a new feature, consult the Developer Playbook, relevant backend and frontend architecture, the API/database/architecture documentation, and the testing guidance. Implement backend and frontend contract changes together when needed, then update tests and affected documentation. Verify ownership isolation, validation, archive behavior, month boundaries, money calculations, and response envelopes.
+For a new feature, consult the Development guide, relevant backend and
+frontend architecture, the API/domain/database documentation, and the testing
+guidance. Implement backend and frontend contract changes together when
+needed, then update tests and affected documentation. Verify ownership
+isolation, validation, deletion behavior, month boundaries, money calculations,
+and response envelopes.
 
 ## Engineering Audits
 
-Before considering a feature complete, follow the Engineering Audit Playbook. Evaluate implementation against documented standards, inspect integration and cross-feature effects, report evidence-based findings using its severity levels, and conclude with `READY TO CLOSE` or `NOT READY TO CLOSE` as defined there.
+Before considering a feature complete, evaluate implementation against the
+documented standards, inspect integration and cross-feature effects, and
+report evidence-based findings using the relevant severity levels. For
+security work, use the scope and limitations in the
+[Backend Security Audit](../docs/audits/BACKEND_SECURITY_AUDIT.md). For
+cross-repository frontend audits, consult the
+[frontend Engineering Audit Playbook](https://github.com/bastiegag/dwmc-web/blob/main/docs/engineering-audit-playbook.md).
 
 ## General Rules
 

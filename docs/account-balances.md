@@ -34,11 +34,13 @@ balance calculations and transaction-based reports.
 
 ## Database initialization
 
-The current Prisma history contains a single initial migration generated from
-the current schema. It creates the stored account balance model and the
-protected default classification keys for a fresh database; default `Other`
-and `Uncategorized` rows are provisioned transactionally when a user profile
-is first created or loaded.
+The current Prisma history contains two migrations:
+`20260702000000_initial` and `20261211120000_add_protected_default_account`.
+The initial migration creates the stored account balance model and protected
+default classification keys. The additive migration adds and backfills the
+protected default account for existing profiles. Default `Other`,
+`Uncategorized`, and `Main account` rows are provisioned transactionally when
+a user profile is first created or loaded.
 
 This consolidated initial migration is for new local databases. Do not apply it
 to a database that has already recorded the former migration history, and do

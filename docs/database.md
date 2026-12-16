@@ -16,6 +16,42 @@ The schema contains `UserProfile`, `Section`, `Category`, `Account`,
 `Transaction`, `BudgetSection`, and `Budget`. The schema is authoritative for
 relations, indexes, constraints, delete behavior, and Decimal fields.
 
+```mermaid
+erDiagram
+    UserProfile ||--o{ Account : owns
+    UserProfile ||--o{ Section : owns
+    UserProfile ||--o{ Category : owns
+    UserProfile ||--o{ Transaction : owns
+    UserProfile ||--o{ BudgetSection : owns
+    UserProfile ||--o{ Budget : owns
+    Section ||--o{ Category : groups
+    Category o|--o{ Transaction : categorizes
+    Account o|--o{ Transaction : account
+    Account o|--o{ Transaction : transfer_source
+    Account o|--o{ Transaction : transfer_destination
+    Category ||--o{ Budget : targeted_by
+    BudgetSection ||--o{ Budget : organizes
+```
+
+Transactions may have a null category for transfers, and account references
+may become null when an ordinary account is deleted. Income and expense writes
+through the API assign a category.
+
+### Integrity boundary
+
+| Invariant                                                               | PostgreSQL                                                             | Application                                                                        |
+| ----------------------------------------------------------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Business records reference an existing profile                          | Profile foreign keys                                                   | Resolves profile from verified Supabase identity                                   |
+| Per-user names, system keys, and budget category/month uniqueness       | Unique constraints                                                     | Validates user-facing conflicts and protected defaults                             |
+| Category belongs to a section owned by the same profile                 | The section foreign key checks existence only                          | Services validate section ownership                                                |
+| Transaction account/category references belong to the transaction owner | Foreign keys check referenced rows; no same-owner composite constraint | Services validate ownership before create/update                                   |
+| Budget section has the same owner and month as its budget               | Composite foreign key on section ID, profile ID, and month             | Services also validate the relationship                                            |
+| Monetary precision and financial type rules                             | Decimal column precision/scale and foreign keys                        | Services validate bounds, positive amounts, transaction types, and balance effects |
+
+RLS is not configured. The application ownership checks are security-critical;
+the lack of RLS is a defense-in-depth limitation, not evidence of an observed
+authorization bypass. See [Security Model](security.md).
+
 `Section.systemKey`, `Category.systemKey`, and `Account.systemKey` identify
 protected per-user defaults and are unique per user. Profile initialization
 transactionally provisions the `Other` section, `Uncategorized` category, and
@@ -122,9 +158,12 @@ section organization.
 
 ## Migration workflow
 
-`prisma/migrations` contains the initial schema migration and the additive
-default-account migration. The committed history is intended for a fresh local
-database:
+`prisma/migrations` contains two migrations:
+
+1. `20260702000000_initial`
+2. `20261211120000_add_protected_default_account`
+
+The committed history is intended for a fresh local database:
 
 ```bash
 npm run db:migrate

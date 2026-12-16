@@ -26,6 +26,10 @@ dedicated database manually. Cleanup is guarded by the same safety checks and
 never targets the development database. Missing authorization is rejected
 before database initialization. The suite never uses Supabase. CI
 provisions a separate PostgreSQL service and runs the same guarded command.
+Integration tests clear application rows only within the explicitly selected
+`dwmc_api_test` database. Do not keep valuable data in that database, and never
+point the command at the development database or an unidentified/production
+server.
 
 ### Failed integration migration recovery
 
@@ -67,6 +71,11 @@ Prioritize:
 
 Tests should exercise the HTTP application boundary where practical rather than coupling only to private implementation details.
 
+The default Vitest suite mocks Prisma and Supabase; it validates request
+handling and service behavior without connecting to external services. The
+PostgreSQL suite verifies real persistence and migrations but does not exercise
+the hosted Supabase project or a production deployment.
+
 ## Commands
 
 ```bash
@@ -79,6 +88,10 @@ npm run lint
 npm run build
 npm run validate
 ```
+
+`npm run validate` runs formatting, lint, typecheck, the default test suite,
+and build. It does not run coverage or PostgreSQL integration tests; invoke
+those separately when the change warrants them.
 
 A test requiring a live database or real token must document that requirement explicitly and must not silently become part of the mocked default suite. Financial integration tests use PostgreSQL `Decimal(12,2)` values and assert user ownership, permanent deletion behavior, month boundaries, balances, and budget aggregation.
 
