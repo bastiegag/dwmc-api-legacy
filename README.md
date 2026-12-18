@@ -1,3 +1,7 @@
+> [!IMPORTANT]
+> This repository is archived and no longer maintained.
+> Active development continues in the [dwmc-api](https://github.com/bastiegag/dwmc-api)
+
 # Dude, Where's My Cash? API
 
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.9.3-3178C6?logo=typescript&logoColor=white)
